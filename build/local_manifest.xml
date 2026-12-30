@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="jiro" fetch="https://github.com/Jiro-SDM845M" revision="lineage-24.0" />
+  <remote name="los" fetch="https://github.com/LineageOS" revision="lineage-24.0" />
+  <remote name="cafebabe" fetch="https://github.com/me-cafebabe-aosp-mainline" revision="main" />
+  <project name="android_external_libssc" path="external/libssc" remote="cafebabe" revision="main" />
+  <project name="android_external_glib" path="external/glib" remote="cafebabe" revision="main" />
+  <project name="android_external_libqmi" path="external/libqmi" remote="cafebabe" revision="main" />
+  <project name="android_external_libqrtr-glib" path="external/libqrtr-glib" remote="cafebabe" revision="main" />
+  <project name="android_external_protobuf-c" path="external/protobuf-c" remote="cafebabe" revision="master" />
+  <project name="android_device_xiaomi_beryllium-mainline" path="device/xiaomi/beryllium-mainline" remote="jiro" revision="lineage-24.0" />
+  <project name="android_device_xiaomi_sdm845-mainline" path="device/xiaomi/sdm845-mainline" remote="jiro" revision="lineage-24.0" />
+  <project name="android_kernel_xiaomi_sdm845" path="kernel/xiaomi/sdm845" remote="jiro" revision="7.4-beryllium" />
+  <project name="android_device_mainline_qcom-common" path="device/mainline/qcom-common" remote="jiro" revision="lineage-24.0" />
+  <project name="android_kernel_mainline_configs" path="kernel/mainline/configs" remote="los" revision="lineage-24.0" />
+  <project name="android_prebuilts_bootmgr" path="prebuilts/bootmgr" remote="los" revision="lineage-24.0" />
+  <project name="android_device_mainline_common" path="device/mainline/common" remote="los" revision="lineage-24.0" />
+  <project name="android_hardware_sony_timekeep" path="hardware/sony/timekeep" remote="los" revision="lineage-24.0" />
+  <project name="android_hardware_mainline_qcom" path="hardware/mainline/qcom" remote="los" revision="lineage-24.0" />
+  <project name="android_hardware_mainline_common" path="hardware/mainline/common" remote="los" revision="lineage-24.0" />
+  <project name="android_external_alsa-lib" path="external/alsa-lib" remote="los" revision="lineage-24.0" />
+  <project name="android_external_alsa-ucm-conf" path="external/alsa-ucm-conf" remote="los" revision="lineage-24.0" />
+  <project name="android_external_drm_hwcomposer-upstream" path="external/drm_hwcomposer-upstream" remote="los" revision="lineage-24.0" />
+  <project name="android_external_minigbm-upstream" path="external/minigbm-upstream" remote="los" revision="lineage-24.0" />
+  <project name="android_external_linux-firmware-mainline" path="external/linux-firmware-mainline" remote="los" revision="lineage-24.0" />
+  <project name="android_external_mesa" path="external/mesa" remote="los" revision="lineage-24.0" />
+  <project name="android_external_tinyhal" path="external/tinyhal" remote="los" revision="lineage-24.0" />
+  <project name="android_vendor_mainline" path="vendor/mainline" remote="los" revision="lineage-24.0" />
+  <project name="android_external_libdisplay-info-upstream" path="external/libdisplay-info-upstream" remote="los" revision="lineage-24.0" />
+  <project name="android_prebuilts_mesa-build-dep" path="prebuilts/mesa-build-dep" remote="los" revision="lineage-24.0" />
+</manifest>

@@ -1,0 +1,96 @@
+diff --git a/init/ueventd.rc b/init/ueventd.rc
+index 3390cecb5dd3..825b033290d7 100644
+--- a/init/ueventd.rc
++++ b/init/ueventd.rc
+@@ -24,7 +24,7 @@ import /vendor/etc/ueventd.${ro.hardware}.rc
+ # Media
+ /dev/media*		0660	media	camera
+ /dev/v4l-subdev*	0660	media	camera
+-/dev/video*		0660	media	camera
++/dev/video*		0666	media	camera
+ 
+ # Rfkill
+ /dev/rfkill			0660	bluetooth	bluetooth
+diff --git a/optional/usb-init-script_mainline/init.mainline.usb.rc b/optional/usb-init-script_mainline/init.mainline.usb.rc
+index 4a686d22a219..3c173df1ccfa 100644
+--- a/optional/usb-init-script_mainline/init.mainline.usb.rc
++++ b/optional/usb-init-script_mainline/init.mainline.usb.rc
+@@ -56,6 +56,45 @@ on early-boot
+     write /config/usb_gadget/g1/functions/ncm.gs9/os_desc/interface.ncm/compatible_id WINNCM
+     write /config/usb_gadget/g1/functions/ncm.gs9/ifname ncm%d
+ 
++    # uvc function (Android DeviceAsWebcam)
++    mkdir /config/usb_gadget/g1/functions/uvc.0
++    write /config/usb_gadget/g1/functions/uvc.0/function_name "Android Webcam"
++    write /config/usb_gadget/g1/functions/uvc.0/streaming_maxpacket 3072
++    write /config/usb_gadget/g1/functions/uvc.0/streaming_maxburst 15
++    mkdir /config/usb_gadget/g1/functions/uvc.0/control/header/h
++    symlink /config/usb_gadget/g1/functions/uvc.0/control/header/h /config/usb_gadget/g1/functions/uvc.0/control/class/fs/h
++    symlink /config/usb_gadget/g1/functions/uvc.0/control/header/h /config/usb_gadget/g1/functions/uvc.0/control/class/ss/h
++    mkdir /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m
++    mkdir /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/wWidth 1920
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/wHeight 1080
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/dwFrameInterval 333333
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/dwDefaultFrameInterval 333333
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/dwMinBitRate 16588800
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/dwMaxBitRate 199065600
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/1080p/dwMaxVideoFrameBufferSize 4147200
++    mkdir /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/wWidth 1280
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/wHeight 720
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/dwFrameInterval 333333
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/dwDefaultFrameInterval 333333
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/dwMinBitRate 7372800
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/dwMaxBitRate 88473600
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/720p/dwMaxVideoFrameBufferSize 1843200
++    mkdir /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/wWidth 640
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/wHeight 480
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/dwFrameInterval 333333
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/dwDefaultFrameInterval 333333
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/dwMinBitRate 2457600
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/dwMaxBitRate 29491200
++    write /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m/480p/dwMaxVideoFrameBufferSize 614400
++    mkdir /config/usb_gadget/g1/functions/uvc.0/streaming/header/h
++    symlink /config/usb_gadget/g1/functions/uvc.0/streaming/mjpeg/m /config/usb_gadget/g1/functions/uvc.0/streaming/header/h/m
++    symlink /config/usb_gadget/g1/functions/uvc.0/streaming/header/h /config/usb_gadget/g1/functions/uvc.0/streaming/class/fs/h
++    symlink /config/usb_gadget/g1/functions/uvc.0/streaming/header/h /config/usb_gadget/g1/functions/uvc.0/streaming/class/hs/h
++    symlink /config/usb_gadget/g1/functions/uvc.0/streaming/header/h /config/usb_gadget/g1/functions/uvc.0/streaming/class/ss/h
++
+     # chown file/folder permission
+     chown system system /config/usb_gadget/
+     chown system system /config/usb_gadget/g1
+@@ -116,6 +155,7 @@ on early-boot
+     chown system system /config/usb_gadget/g1/functions/rndis.gs4/protocol
+     chown system system /config/usb_gadget/g1/functions/rndis.gs4/qmult
+     chown system system /config/usb_gadget/g1/functions/rndis.gs4/subclass
++    chown system system /config/usb_gadget/g1/functions/uvc.0
+     chown system system /config/usb_gadget/g1/idProduct
+     chown system system /config/usb_gadget/g1/idVendor
+     chown system system /config/usb_gadget/g1/max_speed
+diff --git a/sepolicy/vendor/mediacodec.te b/sepolicy/vendor/mediacodec.te
+index 48d5de0ccaca..7be0e423c1d5 100644
+--- a/sepolicy/vendor/mediacodec.te
++++ b/sepolicy/vendor/mediacodec.te
+@@ -1,3 +1,6 @@
+ allow mediacodec device:dir r_dir_perms;
+ 
+ gpu_access(mediacodec)
++
++# Codec2 AIDL FMQ (MessageQueue) memfd created by apps.
++allow mediacodec { appdomain -isolated_app }:memfd_file { getattr read write map };
+diff --git a/sepolicy/vendor/minigbm/cameraserver.te b/sepolicy/vendor/minigbm/cameraserver.te
+new file mode 100644
+index 000000000000..238712d6b74b
+--- /dev/null
++++ b/sepolicy/vendor/minigbm/cameraserver.te
+@@ -0,0 +1 @@
++get_prop(cameraserver, vendor_minigbm_prop)
+diff --git a/sepolicy/vendor/minigbm/mediaserver.te b/sepolicy/vendor/minigbm/mediaserver.te
+new file mode 100644
+index 000000000000..573b170302d3
+--- /dev/null
++++ b/sepolicy/vendor/minigbm/mediaserver.te
+@@ -0,0 +1 @@
++get_prop(mediaserver, vendor_minigbm_prop)

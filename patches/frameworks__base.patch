@@ -1,0 +1,14 @@
+diff --git a/services/core/java/com/android/server/security/advancedprotection/AdvancedProtectionConfigLoader.java b/services/core/java/com/android/server/security/advancedprotection/AdvancedProtectionConfigLoader.java
+index d2eb8e8fb5a3..d0ace8b67e20 100644
+--- a/services/core/java/com/android/server/security/advancedprotection/AdvancedProtectionConfigLoader.java
++++ b/services/core/java/com/android/server/security/advancedprotection/AdvancedProtectionConfigLoader.java
+@@ -131,7 +131,8 @@ public class AdvancedProtectionConfigLoader {
+         }
+         Boolean featureFlagValue = AconfigFlags.getInstance().getFlagValue(featureFlag);
+         if (featureFlagValue == null) {
+-            throw new IllegalArgumentException("Invalid feature flag: " + featureFlag);
++            android.util.Slog.w("AdvancedProtectionConfigLoader", "Unknown feature flag: " + featureFlag);
++            return false;
+         }
+         return negated ? !featureFlagValue : featureFlagValue;
+     }

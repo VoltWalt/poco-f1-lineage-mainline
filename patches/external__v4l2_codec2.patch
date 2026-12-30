@@ -1,0 +1,631 @@
+diff --git a/components/DecodeComponent.cpp b/components/DecodeComponent.cpp
+index 00880d7b5373..f9cec61334fa 100644
+--- a/components/DecodeComponent.cpp
++++ b/components/DecodeComponent.cpp
+@@ -12,7 +12,9 @@
+ #include <linux/videodev2.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <memory>
++#include <optional>
+ 
+ #include <C2.h>
+ #include <C2PlatformSupport.h>
+@@ -145,6 +147,42 @@ DecodeComponent::~DecodeComponent() {
+     ALOGV("%s() done", __func__);
+ }
+ 
++void DecodeComponent::rememberRecentWork(int32_t bitstreamId, RecentWorkResult result) {
++    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
++
++    mRecentWorkHistory.erase(
++            std::remove_if(mRecentWorkHistory.begin(), mRecentWorkHistory.end(),
++                           [bitstreamId](const RecentWorkEntry& entry) {
++                               return entry.bitstreamId == bitstreamId;
++                           }),
++            mRecentWorkHistory.end());
++    mRecentWorkHistory.push_back({bitstreamId, result});
++    while (mRecentWorkHistory.size() > kRecentWorkHistorySize) {
++        mRecentWorkHistory.pop_front();
++    }
++}
++
++void DecodeComponent::forgetRecentWork(int32_t bitstreamId) {
++    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
++
++    mRecentWorkHistory.erase(
++            std::remove_if(mRecentWorkHistory.begin(), mRecentWorkHistory.end(),
++                           [bitstreamId](const RecentWorkEntry& entry) {
++                               return entry.bitstreamId == bitstreamId;
++                           }),
++            mRecentWorkHistory.end());
++}
++
++std::optional<DecodeComponent::RecentWorkResult> DecodeComponent::findRecentWork(
++        int32_t bitstreamId) const {
++    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
++
++    for (const RecentWorkEntry& entry : mRecentWorkHistory) {
++        if (entry.bitstreamId == bitstreamId) return entry.result;
++    }
++    return std::nullopt;
++}
++
+ c2_status_t DecodeComponent::start() {
+     ALOGV("%s()", __func__);
+     std::lock_guard<std::mutex> lock(mStartStopLock);
+@@ -398,6 +436,10 @@ void DecodeComponent::pumpPendingWorks() {
+ 
+         auto res = mWorksAtDecoder.insert(std::make_pair(bitstreamId, std::move(pendingWork)));
+         ALOGW_IF(!res.second, "We already inserted bitstreamId %d to decoder?", bitstreamId);
++        if (res.second) {
++            // A new work reusing this bitstream ID must not be shadowed by an old history entry.
++            forgetRecentWork(bitstreamId);
++        }
+ 
+         if (!isEmptyWork) {
+             if (isCSDWork) {
+@@ -517,6 +559,12 @@ void DecodeComponent::onOutputFrameReady(std::unique_ptr<VideoFrame> frame) {
+     const int32_t bitstreamId = frame->getBitstreamId();
+     auto it = mWorksAtDecoder.find(bitstreamId);
+     if (it == mWorksAtDecoder.end()) {
++        const std::optional<RecentWorkResult> recent = findRecentWork(bitstreamId);
++        if (recent.has_value()) {
++            ALOGW("Dropping late output frame for %s work, bitstreamId=%d",
++                  *recent == RecentWorkResult::FINISHED ? "finished" : "abandoned", bitstreamId);
++            return;
++        }
+         ALOGE("Work with bitstreamId=%d not found, already abandoned?", bitstreamId);
+         reportError(C2_CORRUPTED);
+         return;
+@@ -611,6 +659,7 @@ bool DecodeComponent::reportWorkIfFinished(int32_t bitstreamId) {
+ 
+     std::unique_ptr<C2Work> work = std::move(it->second);
+     mWorksAtDecoder.erase(it);
++    rememberRecentWork(bitstreamId, RecentWorkResult::FINISHED);
+ 
+     work->result = C2_OK;
+     work->workletsProcessed = static_cast<uint32_t>(work->worklets.size());
+@@ -636,8 +685,10 @@ bool DecodeComponent::reportEOSWork() {
+         return false;
+     }
+ 
++    const int32_t eosBitstreamId = frameIndexToBitstreamId(it->second->input.ordinal.frameIndex);
+     std::unique_ptr<C2Work> eosWork(std::move(it->second));
+     mWorksAtDecoder.erase(it);
++    rememberRecentWork(eosBitstreamId, RecentWorkResult::FINISHED);
+ 
+     eosWork->result = C2_OK;
+     eosWork->workletsProcessed = static_cast<uint32_t>(eosWork->worklets.size());
+@@ -721,8 +772,14 @@ void DecodeComponent::reportAbandonedWorks() {
+         abandonedWorks.emplace_back(std::move(kv.second));
+     }
+     mWorksAtDecoder.clear();
++    while (!mOutputBitstreamIds.empty()) {
++        mOutputBitstreamIds.pop();
++    }
+ 
+     for (auto& work : abandonedWorks) {
++        const int32_t bitstreamId = frameIndexToBitstreamId(work->input.ordinal.frameIndex);
++        rememberRecentWork(bitstreamId, RecentWorkResult::ABANDONED);
++
+         // TODO: correlate the definition of flushed work result to framework.
+         work->result = C2_NOT_FOUND;
+         // When the work is abandoned, buffer in input.buffers shall reset by component.
+diff --git a/components/EncodeComponent.cpp b/components/EncodeComponent.cpp
+index 65de28375b7b..9b22f5e66f85 100644
+--- a/components/EncodeComponent.cpp
++++ b/components/EncodeComponent.cpp
+@@ -11,6 +11,7 @@
+ #include <inttypes.h>
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <utility>
+ 
+ #include <C2AllocatorGralloc.h>
+@@ -403,6 +404,16 @@ void EncodeComponent::stopTask(::base::WaitableEvent* done) {
+     // Flushing the encoder will abort all pending work.
+     flush();
+ 
++    if (mConvertedFrameCount > 0) {
++        const double averageConversionMs =
++                static_cast<double>(mTotalConversionTimeUs) /
++                static_cast<double>(mConvertedFrameCount) / 1000.0;
++        ALOGI("Input format conversion: %" PRIu64 " frames, average %.2f ms", mConvertedFrameCount,
++              averageConversionMs);
++    }
++    mConvertedFrameCount = 0;
++    mTotalConversionTimeUs = 0;
++
+     mInputFormatConverter.reset();
+     mInputPixelFormat = VideoPixelFormat::UNKNOWN;
+     mInputLayout.clear();
+@@ -498,13 +509,19 @@ void EncodeComponent::queueTask(std::unique_ptr<C2Work> work) {
+                 work->input.buffers.front()->data().graphicBlocks().front();
+         if (mInputFormatConverter) {
+             ALOGV("Converting input block (index: %" PRIu64 ")", index);
++            const auto conversionStart = std::chrono::steady_clock::now();
+             c2_status_t status =
+                     mInputFormatConverter->convertBlock(index, inputBlock, &inputBlock);
++            const auto conversionEnd = std::chrono::steady_clock::now();
+             if (status != C2_OK) {
+                 ALOGE("Failed to convert input block (index: %" PRIu64 ")", index);
+                 reportError(status);
+                 return;
+             }
++            mTotalConversionTimeUs += std::chrono::duration_cast<std::chrono::microseconds>(
++                                              conversionEnd - conversionStart)
++                                              .count();
++            ++mConvertedFrameCount;
+         } else {
+             // Android encoder framework reuses the same gpu buffers as
+             // inputs and doesn't call lock/unlock explicitly between writes.
+diff --git a/components/EncodeInterface.cpp b/components/EncodeInterface.cpp
+index 12152e6f7471..9e66292c6238 100644
+--- a/components/EncodeInterface.cpp
++++ b/components/EncodeInterface.cpp
+@@ -314,9 +314,16 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
+                     .withConstValue(new C2StreamBufferTypeSetting::input(0u, C2BufferData::GRAPHIC))
+                     .build());
+ 
++    // CPU_READ: EncodeComponent reads the layout of the first input block through a CPU mapping,
++    // and an RGB input (e.g. screen recording) is converted to NV12 on the CPU every frame.
++    // Without it, gralloc refuses to lock input-surface buffers (camera, SurfaceFlinger) and the
++    // component fails on the first frame instead of encoding. This is a C2MemoryUsage value:
++    // use the C2 CPU_READ bit (converted to gralloc SW_READ_OFTEN), not a gralloc constant:
++    // SW_READ_OFTEN (0x3) would read as CPU_READ | READ_PROTECTED and ask for protected buffers.
+     addParameter(DefineParam(mInputMemoryUsage, C2_PARAMKEY_INPUT_STREAM_USAGE)
+                          .withConstValue(new C2StreamUsageTuning::input(
+-                                 0u, static_cast<uint64_t>(BufferUsage::VIDEO_ENCODER)))
++                                 0u, C2MemoryUsage::CPU_READ |
++                                             static_cast<uint64_t>(BufferUsage::VIDEO_ENCODER)))
+                          .build());
+ 
+     addParameter(
+diff --git a/components/VideoFramePool.cpp b/components/VideoFramePool.cpp
+index ae5cd3408803..f57f87ba2145 100644
+--- a/components/VideoFramePool.cpp
++++ b/components/VideoFramePool.cpp
+@@ -35,6 +35,10 @@ std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool&
+     ALOGV("%s() blockPool.getAllocatorId() = %u", __func__, blockPool.getAllocatorId());
+ 
+     switch (blockPool.getAllocatorId()) {
++    case C2PlatformAllocatorStore::GRALLOC:
++        // bufferpool2 blocks are not TYPE_BUFFERPOOL and basic pool blocks have no pool data,
++        // so the bufferpool id works for neither. The dmabuf id survives recycling.
++        FALLTHROUGH;
+     case V4L2AllocatorId::SECURE_GRAPHIC:
+         FALLTHROUGH;
+     case C2PlatformAllocatorStore::BUFFERQUEUE: {
+@@ -69,8 +73,6 @@ std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool&
+             return static_cast<uint32_t>(id);
+         }
+     }
+-    case C2PlatformAllocatorStore::GRALLOC:
+-        FALLTHROUGH;
+     case V4L2AllocatorId::SECURE_LINEAR: {
+         std::shared_ptr<_C2BlockPoolData> blockPoolData =
+                 _C2BlockFactory::GetGraphicBlockPoolData(block);
+diff --git a/components/include/v4l2_codec2/components/DecodeComponent.h b/components/include/v4l2_codec2/components/DecodeComponent.h
+index 27905c7c9ee7..a4127fbb4978 100644
+--- a/components/include/v4l2_codec2/components/DecodeComponent.h
++++ b/components/include/v4l2_codec2/components/DecodeComponent.h
+@@ -6,7 +6,9 @@
+ #define ANDROID_V4L2_CODEC2_COMPONENTS_DECODE_COMPONENT_H
+ 
+ #include <atomic>
++#include <deque>
+ #include <memory>
++#include <optional>
+ 
+ #include <C2Component.h>
+ #include <C2ComponentFactory.h>
+@@ -53,6 +55,16 @@ protected:
+     };
+     static const char* ComponentStateToString(ComponentState state);
+ 
++    enum class RecentWorkResult {
++        FINISHED,
++        ABANDONED,
++    };
++    struct RecentWorkEntry {
++        int32_t bitstreamId;
++        RecentWorkResult result;
++    };
++    static constexpr size_t kRecentWorkHistorySize = 64;
++
+     // Handle C2Component's public methods on |mDecoderTaskRunner|.
+     virtual void startTask(c2_status_t* status, ::base::WaitableEvent* done) = 0;
+     void stopTask();
+@@ -89,6 +101,12 @@ protected:
+     bool reportEOSWork();
+     void reportAbandonedWorks();
+     bool reportWork(std::unique_ptr<C2Work> work);
++
++    // Recently finished or abandoned work IDs for late output frames. Only accessed on
++    // |mDecoderTaskRunner|.
++    void rememberRecentWork(int32_t bitstreamId, RecentWorkResult result);
++    void forgetRecentWork(int32_t bitstreamId);
++    std::optional<RecentWorkResult> findRecentWork(int32_t bitstreamId) const;
+     // Report error when any error occurs.
+     void reportError(c2_status_t error);
+ 
+@@ -111,6 +129,8 @@ protected:
+     // The bitstream ID of the works that output frames have been returned from |mDecoder|.
+     // The order is display order.
+     std::queue<int32_t> mOutputBitstreamIds;
++    // Recently finished or abandoned bitstream IDs. Only accessed on |mDecoderTaskRunner|.
++    std::deque<RecentWorkEntry> mRecentWorkHistory;
+ 
+     // Set to true when decoding the protected playback.
+     bool mIsSecure = false;
+diff --git a/components/include/v4l2_codec2/components/EncodeComponent.h b/components/include/v4l2_codec2/components/EncodeComponent.h
+index 2d40dfff423a..f21c74206aee 100644
+--- a/components/include/v4l2_codec2/components/EncodeComponent.h
++++ b/components/include/v4l2_codec2/components/EncodeComponent.h
+@@ -153,6 +153,9 @@ protected:
+     std::queue<std::unique_ptr<C2Work>> mInputConverterQueue;
+     // An input format convertor will be used if the device doesn't support the video's format.
+     std::unique_ptr<FormatConverter> mInputFormatConverter;
++    // Number of input frames converted and total time spent in convertBlock().
++    uint64_t mConvertedFrameCount = 0;
++    uint64_t mTotalConversionTimeUs = 0;
+ 
+     // Pixel format of frames sent to V4L2 encoder, determined when the first input frame is queued.
+     VideoPixelFormat mInputPixelFormat = VideoPixelFormat::UNKNOWN;
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 52b63b1c8968..a522f23ba4e8 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <v4l2_codec2/v4l2/V4L2Decoder.h>
+ 
++#include <errno.h>
+ #include <stdint.h>
+ 
+ #include <algorithm>
+@@ -172,9 +173,12 @@ bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
+         ALOGE("Failed to setup input format.");
+         return false;
+     }
++    // The initial output queue only provides an EOS buffer for a drain before the first
++    // SOURCE_CHANGE event. Going on without it is safe: the CAPTURE queue is set up when
++    // the event arrives, and every use of mInitialEosBuffer checks for null.
+     if (!setupInitialOutput()) {
+-        ALOGE("Unable to setup initial output");
+-        return false;
++        ALOGW("Failed to set up the initial output queue, continuing without the initial EOS "
++              "buffer");
+     }
+ 
+     if (!mDevice->startPolling(mTaskRunner,
+@@ -202,7 +206,13 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
+     }
+ 
+     // Setup the input format.
+-    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(), inputBufferSize, 0);
++    // Drivers such as venus compute the load from the resolution set on the compressed
++    // queue. ui::Size() is -1 x -1 and would be clamped to the maximum, so use the
++    // minimum resolution the device reports.
++    ui::Size inputMinRes, inputMaxRes;
++    mDevice->getSupportedResolution(inputPixelFormat, &inputMinRes, &inputMaxRes);
++    if (inputMinRes.isEmpty()) inputMinRes.set(128, 128);
++    auto format = mInputQueue->setFormat(inputPixelFormat, inputMinRes, inputBufferSize, 0);
+     if (!format) {
+         ALOGE("Failed to call IOCTL to set input format.");
+         return false;
+@@ -230,6 +240,17 @@ bool V4L2Decoder::setupInitialOutput() {
+         return false;
+     }
+ 
++    // Venus, and iris with venus_compat_gfmt=Y, reject VIDIOC_G_FMT(CAPTURE) with EINVAL
++    // until the first SOURCE_CHANGE event. Start without the initial output queue then.
++    struct v4l2_format format;
++    memset(&format, 0, sizeof(format));
++    format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++    if (mDevice->ioctl(VIDIOC_G_FMT, &format) != 0 && errno == EINVAL) {
++        ALOGI("Driver reports the CAPTURE format only after the first SOURCE_CHANGE event, "
++              "starting without the initial EOS buffer");
++        return true;
++    }
++
+     if (!startOutputQueue(1, V4L2_MEMORY_DMABUF)) {
+         ALOGE("Failed to start initialy output queue");
+         return false;
+diff --git a/v4l2/V4L2Device.cpp b/v4l2/V4L2Device.cpp
+index f8df182dc160..34c3a3e1c774 100644
+--- a/v4l2/V4L2Device.cpp
++++ b/v4l2/V4L2Device.cpp
+@@ -1047,6 +1047,10 @@ bool V4L2Queue::streamon() {
+     mIsStreaming = true;
+     reportTraceMetrics();
+ 
++    // Buffers queued before STREAMON become ready for poll() only now. The poller stops polling
++    // buffers after poll() returned POLLERR, so make sure it polls them again.
++    mDevice->schedulePoll();
++
+     return true;
+ }
+ 
+@@ -1187,7 +1191,8 @@ int V4L2Device::ioctl(int request, void* arg) {
+     return HANDLE_EINTR(::ioctl(mDeviceFd.get(), request, arg));
+ }
+ 
+-bool V4L2Device::poll(bool pollDevice, bool pollBuffers, bool* eventPending, bool* buffersPending) {
++bool V4L2Device::poll(bool pollDevice, bool pollEvents, bool pollBuffers, bool* eventPending,
++                      bool* buffersPending, bool* errorPending) {
+     struct pollfd pollfds[2];
+     nfds_t nfds;
+     int pollfd = -1;
+@@ -1199,7 +1204,11 @@ bool V4L2Device::poll(bool pollDevice, bool pollBuffers, bool* eventPending, boo
+     if (pollDevice) {
+         ALOGV("adding device fd to poll() set");
+         pollfds[nfds].fd = mDeviceFd.get();
+-        pollfds[nfds].events = POLLERR | POLLPRI;
++        pollfds[nfds].events = POLLERR;
++        if (pollEvents) {
++            ALOGV("will poll events");
++            pollfds[nfds].events |= POLLPRI;
++        }
+         if (pollBuffers) {
+             ALOGV("will poll buffers");
+             pollfds[nfds].events |= POLLIN | POLLOUT;
+@@ -1214,6 +1223,7 @@ bool V4L2Device::poll(bool pollDevice, bool pollBuffers, bool* eventPending, boo
+     }
+     *eventPending = (pollfd != -1 && pollfds[pollfd].revents & POLLPRI);
+     *buffersPending = (pollfd != -1 && pollfds[pollfd].revents & (POLLIN | POLLOUT));
++    *errorPending = (pollfd != -1 && pollfds[pollfd].revents & POLLERR);
+     return true;
+ }
+ 
+@@ -2564,7 +2574,8 @@ const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Typ
+     }
+ 
+     DeviceInfos deviceInfos;
+-    for (int i = 0; i < 10; ++i) {
++    /* Scan all possible V4L2 video nodes (SDM845 Venus uses /dev/video32/33). */
++    for (int i = 0; i < 64; ++i) {
+         std::string path = base::StringPrintf("%s%d", kVideoDevicePattern, i);
+ 
+         scoped_refptr<V4L2Device> device = V4L2Device::create();
+diff --git a/v4l2/V4L2DevicePoller.cpp b/v4l2/V4L2DevicePoller.cpp
+index b4add7d4b876..4b06ff2cb368 100644
+--- a/v4l2/V4L2DevicePoller.cpp
++++ b/v4l2/V4L2DevicePoller.cpp
+@@ -48,8 +48,10 @@ bool V4L2DevicePoller::startPolling(EventCallback eventCallback,
+     }
+ 
+     mEventCallback = std::move(eventCallback);
++    mWeakThis = mWeakThisFactory.GetWeakPtr();
+ 
+     mPollBuffers.store(false);
++    mEventInFlight.store(false);
+     mStopPolling.store(false);
+     mPollThread.task_runner()->PostTask(
+             FROM_HERE, base::BindOnce(&V4L2DevicePoller::devicePollTask, base::Unretained(this)));
+@@ -77,6 +79,7 @@ bool V4L2DevicePoller::stopPolling() {
+ 
+     ALOGV("Stop device poll thread");
+     mPollThread.Stop();
++    mWeakThisFactory.InvalidateWeakPtrs();
+ 
+     if (!mDevice->clearDevicePollInterrupt()) {
+         ALOGE("Failed to clear interrupting device poll.");
+@@ -123,18 +126,31 @@ void V4L2DevicePoller::devicePollTask() {
+ 
+         bool event_pending = false;
+         bool buffers_pending = false;
++        bool error_pending = false;
+ 
+         ALOGV("Polling device.");
+         bool poll_buffers = mPollBuffers.exchange(false);
+-        if (!mDevice->poll(true, poll_buffers, &event_pending, &buffers_pending)) {
++        bool poll_events = !mEventInFlight.load();
++        if (!mDevice->poll(true, poll_events, poll_buffers, &event_pending, &buffers_pending,
++                           &error_pending)) {
+             ALOGE("An error occurred while polling, calling error callback");
+             mClientTaskTunner->PostTask(FROM_HERE, mErrorCallback);
+             return;
+         }
+ 
+-        if (poll_buffers && !buffers_pending) {
+-            // If buffer polling was requested but the buffers are not pending,
+-            // then set to poll buffers again in the next iteration.
++        if (error_pending && !poll_buffers) {
++            // A mem2mem device returns POLLERR only for buffer polling. Without it, the device
++            // itself has failed, e.g. its video node was unregistered.
++            ALOGE("Device returned POLLERR, calling error callback");
++            mClientTaskTunner->PostTask(FROM_HERE, mErrorCallback);
++            return;
++        }
++
++        if (poll_buffers && !buffers_pending && !error_pending) {
++            // poll() returned for an event or an interrupt before a buffer was ready: poll buffers
++            // again in the next iteration. POLLERR is not re-armed: the device returns it at once
++            // while no queue can make progress, so polling again would only spin until the client
++            // queues a buffer, and queueing a buffer calls schedulePoll() anyway.
+             mPollBuffers.exchange(true);
+         }
+ 
+@@ -142,12 +158,37 @@ void V4L2DevicePoller::devicePollTask() {
+             ALOGE("Failed to clear interrupting device poll.");
+         }
+ 
+-        if (buffers_pending || event_pending) {
+-            ALOGV("Poll returned, calling event callback. event_pending=%d buffers_pending=%d",
+-                  event_pending, buffers_pending);
+-            mClientTaskTunner->PostTask(FROM_HERE, base::Bind(mEventCallback, event_pending));
++        // POLLERR for buffer polling can also mean that a queue is in the error state. Let the
++        // client service the device once, so that it gets the error when it dequeues its
++        // buffers. If it has no buffers queued, the callback does nothing.
++        if (buffers_pending || event_pending || error_pending) {
++            ALOGV("Poll returned, calling event callback. event_pending=%d buffers_pending=%d "
++                  "error_pending=%d",
++                  event_pending, buffers_pending, error_pending);
++            // The event stays pending until the client dequeues it in the callback. Polling for
++            // it until then would only post more callbacks.
++            if (event_pending) mEventInFlight.store(true);
++            mClientTaskTunner->PostTask(FROM_HERE,
++                                        base::BindOnce(&V4L2DevicePoller::runEventCallback,
++                                                       mWeakThis, event_pending));
+         }
+     }
+ }
+ 
++void V4L2DevicePoller::runEventCallback(bool event) {
++    ALOG_ASSERT(mClientTaskTunner->RunsTasksInCurrentSequence());
++
++    // The callback may stop polling, which invalidates |weakThis|.
++    base::WeakPtr<V4L2DevicePoller> weakThis = mWeakThisFactory.GetWeakPtr();
++    EventCallback callback = mEventCallback;
++    callback.Run(event);
++    if (!weakThis || !event) return;
++
++    // The client has dequeued the event, or does not want it: poll for the next one.
++    mEventInFlight.store(false);
++    if (!mDevice->setDevicePollInterrupt()) {
++        ALOGE("Failed to interrupt device poll.");
++    }
++}
++
+ }  // namespace android
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+index 730827cf097c..cb549153c127 100644
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -8,6 +8,7 @@
+ #include <v4l2_codec2/v4l2/V4L2Encoder.h>
+ 
+ #include <stdint.h>
++#include <algorithm>
+ #include <optional>
+ #include <vector>
+ 
+@@ -506,6 +507,15 @@ bool V4L2Encoder::configureInputFormat(VideoPixelFormat inputFormat, uint32_t st
+     // Calculate the input coded size from the format.
+     // TODO(dstaessens): How is this different from mInputLayout->coded_size()?
+     mInputCodedSize = V4L2Device::allocatedSizeFromV4L2Format(*format);
++    // In a single-planar format the chroma planes follow the luma plane directly, so the device
++    // reads them at bytesperline x height. allocatedSizeFromV4L2Format() derives the height from
++    // sizeimage instead, which overshoots when the device pads the image size: iris rounds it up
++    // to whole pages, and 640x480 NV12 comes out as 640x482. The format convertor allocates its
++    // frames at this size, and gralloc can then place their chroma further down than the device
++    // reads it (minigbm aligns the 482 rows to 512). Use the format's height for these formats.
++    if (!mInputLayout->mMultiPlanar) {
++        mInputCodedSize.set(mInputCodedSize.width, mInputLayout->mCodedSize.height);
++    }
+ 
+     // Configuring the input format might cause the output buffer size to change.
+     auto outputFormat = mOutputQueue->getFormat();
+@@ -796,7 +806,11 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+         buffer->setPlaneDataOffset(0, planes[0].mOffset);
+         bytesUsed += planes[0].mOffset;
+         // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
+-        buffer->setPlaneSize(0, bytesUsed);
++        // The length must not be below the device's sizeimage, which can exceed the frame's
++        // allocation size (e.g. a device that pads the frame size to whole pages), or the buffer
++        // is rejected. Use the device's size, as for multi-planar formats above.
++        buffer->setPlaneSize(
++                0, std::max(bytesUsed, mInputLayout->mPlanes[0].mSize + planes[0].mOffset));
+         buffer->setPlaneBytesUsed(0, bytesUsed);
+         // We only have one memory plane so we shall submit only one FD. The others are duplicates
+         // of the first one anyway.
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+index c825f74a5c34..0098b12babd9 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -76,7 +76,8 @@ private:
+     bool setupInputFormat(const uint32_t inputPixelFormat, const size_t inputBufferSize);
+ 
+     // Sets minimal resolution and allocates minimal amount of output buffers for
+-    // drain done signaling.
++    // drain done signaling. Returns true without allocating them when the driver
++    // reports the CAPTURE format only after the first SOURCE_CHANGE event.
+     bool setupInitialOutput();
+     // Find the first output format and sets output to its minimal resolution.
+     bool setupMinimalOutputFormat();
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+index b243d479c723..54d36e92c825 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+@@ -429,12 +429,16 @@ public:
+ 
+     // This method sleeps until either:
+     // - SetDevicePollInterrupt() is called (on another thread),
+-    // - |pollDevice| is true, and there is new event from the device has arrived;
+-    //   in this case |*eventPending| will be set to true.
++    // - |pollDevice| and |pollEvents| are true, and there is new event from the device has
++    //   arrived; in this case |*eventPending| will be set to true.
+     // - |pollBuffers| is true and |pollDevice| is true and there is new data to
+     //   be read from the device; in this case |*buffersPending| will be set to true.
++    // - |pollDevice| is true and the device returned POLLERR; in this case |*errorPending| will be
++    //   set to true. With |pollBuffers|, a mem2mem device returns POLLERR at once when each of its
++    //   queues is not streaming, in the error state or without a queued buffer.
+     // Returns false on error, true otherwise. This method should be called from a separate thread.
+-    bool poll(bool pollDevice, bool pollBuffers, bool* eventPending, bool* buffersPending);
++    bool poll(bool pollDevice, bool pollEvents, bool pollBuffers, bool* eventPending,
++              bool* buffersPending, bool* errorPending);
+ 
+     // These methods are used to interrupt the thread sleeping on poll() and force it to return
+     // regardless of device state, which is usually when the client is no longer interested in what
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2DevicePoller.h b/v4l2/include/v4l2_codec2/v4l2/V4L2DevicePoller.h
+index 4842088cc231..871e1bc08865 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2DevicePoller.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2DevicePoller.h
+@@ -9,6 +9,7 @@
+ #include <atomic>
+ 
+ #include <base/callback_forward.h>
++#include <base/memory/weak_ptr.h>
+ #include <base/sequence_checker.h>
+ #include <base/sequenced_task_runner.h>
+ #include <base/synchronization/waitable_event.h>
+@@ -27,7 +28,9 @@ class V4L2Device;
+ //
+ // Note that the service callback may also be called when no particular event occurred due to the
+ // way poll() works. It is the responsibility of the caller to call SchedulePoll() again if there
+-// may still be pending events.
++// may still be pending events. After poll() returned POLLERR for the buffer queues, buffers are
++// not polled again until the next call to SchedulePoll(), which queueing a buffer or starting a
++// queue does.
+ class V4L2DevicePoller {
+ public:
+     // Callback to be called when buffer ready/V4L2 event has potentially been polled. |event| is
+@@ -48,7 +51,8 @@ public:
+     // If an error occurs during polling, |mErrorCallback| will be posted on the caller's sequence.
+     bool startPolling(EventCallback eventCallback, ::base::RepeatingClosure errorCallback);
+     // Stop polling and stop the thread. The poller won't post any new event to the caller's
+-    // sequence after this method has returned.
++    // sequence after this method has returned, and event callbacks that were posted before and
++    // have not run yet are dropped.
+     bool stopPolling();
+     // Returns true if currently polling, false otherwise.
+     bool isPolling() const;
+@@ -63,6 +67,9 @@ private:
+     // Perform a poll() on |mDevice| and post either |mEventCallback| or |mErrorCallback| on the
+     // client's sequence when poll() returns.
+     void devicePollTask();
++    // Run |mEventCallback| on the client's sequence. After a callback for a V4L2 event, let the
++    // poll thread watch for events again.
++    void runEventCallback(bool event);
+ 
+     // V4L2 device we are polling.
+     V4L2Device* const mDevice;
+@@ -79,6 +86,14 @@ private:
+     std::atomic_bool mStopPolling;
+     // Set to true when we wish poll to await for QBUF/DQBUF readiness
+     std::atomic_bool mPollBuffers;
++    // Set while a callback for a pending V4L2 event has been posted and has not run yet. poll()
++    // returns POLLPRI until the client dequeues the event, so events are not polled meanwhile.
++    std::atomic_bool mEventInFlight{false};
++
++    // Bound to the event callbacks posted to the client's sequence, and invalidated when polling
++    // stops.
++    ::base::WeakPtr<V4L2DevicePoller> mWeakThis;
++    ::base::WeakPtrFactory<V4L2DevicePoller> mWeakThisFactory{this};
+ };
+ 
+ }  // namespace android

@@ -1,0 +1,12 @@
+*.zip
+*.img
+*.apk
+*.mbn
+*.bin
+*.jsn
+*.pcap
+*.log
+*.pem
+*.pk8
+*.key
+.env*

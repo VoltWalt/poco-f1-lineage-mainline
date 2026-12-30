@@ -1,0 +1,16 @@
+diff --git a/interface/jni/Encoder.cpp b/interface/jni/Encoder.cpp
+index a3cddaecef29..b5d7f01a65ab 100644
+--- a/interface/jni/Encoder.cpp
++++ b/interface/jni/Encoder.cpp
+@@ -188,6 +188,11 @@ uint32_t Encoder::i420ToJpeg(EncodeRequest& request) {
+         return 0;
+     }
+ 
++    jpeg_set_quality(cInfo.get(), 92, TRUE);
++    if (checkError("Error configuring JPEG quality", jpegErrorInfo)) {
++        return 0;
++    }
++
+     cInfo->raw_data_in = 1;
+ 
+     // YUV420 planar with chroma subsampling

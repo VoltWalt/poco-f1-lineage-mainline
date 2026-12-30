@@ -1,0 +1,927 @@
+diff --git a/libraries/libsensors_libssc/GlibWorker.cpp b/libraries/libsensors_libssc/GlibWorker.cpp
+index bca1e10109cf..4895ad3fd91b 100644
+--- a/libraries/libsensors_libssc/GlibWorker.cpp
++++ b/libraries/libsensors_libssc/GlibWorker.cpp
+@@ -14,34 +14,88 @@
+ 
+ #include <cerrno>
+ #include <future>
++#include <memory>
++#include <utility>
+ 
+ namespace aidl::android::hardware::sensors::mainline {
+ 
+ namespace {
+ 
+-struct InvokeContext {
+-    const GlibWorker::Task* task = nullptr;
++/*
++ * Shared between the queued GSource and the caller of Invoke(). Heap
++ * allocated and reference-counted so that a dispatch which happens after
++ * Invoke() stopped waiting — a timeout, or a source left over when the
++ * worker is stopped and later restarted — is still safe: each side drops
++ * its reference and the last one frees the context.
++ */
++struct TaskContext {
++    GlibWorker::Task task;
++    // Completes the caller's future exactly once, also when it no longer
++    // waits for it.
+     std::promise<int32_t> result;
+-    // Only touched on the thread dispatching the source.
+-    bool completed = false;
++    std::atomic<bool> completed{false};
++};
++
++// The reference held by the GSource while it is attached.
++struct TaskHolder {
++    std::shared_ptr<TaskContext> context;
++    /*
++     * Handoff flag: stored (release) once the holder is filled in, loaded
++     * (acquire) first on the worker. GLib already orders the source handoff
++     * through the main context lock; the explicit pair documents and
++     * verifies it.
++     */
++    std::atomic<bool> queued{false};
+ };
+ 
+-gboolean InvokeTrampoline(gpointer data) {
+-    auto* context = static_cast<InvokeContext*>(data);
+-    const int32_t result = (*context->task)();
+-    context->completed = true;
+-    context->result.set_value(result);
++gboolean TaskTrampoline(gpointer data) {
++    auto* holder = static_cast<TaskHolder*>(data);
++    (void)holder->queued.load(std::memory_order_acquire);
++    const int32_t result = holder->context->task();
++    if (!holder->context->completed.exchange(true)) {
++        holder->context->result.set_value(result);
++    }
++    /*
++     * Do not free the holder here: GLib runs the destroy notify after the
++     * callback returned G_SOURCE_REMOVE as well, so only TaskDestroyed()
++     * may delete it.
++     */
+     return G_SOURCE_REMOVE;
+ }
+ 
+ // Runs when the source is destroyed, after the callback or instead of it.
+-void InvokeDestroyed(gpointer data) {
+-    auto* context = static_cast<InvokeContext*>(data);
+-    if (!context->completed) {
++void TaskDestroyed(gpointer data) {
++    auto* holder = static_cast<TaskHolder*>(data);
++    (void)holder->queued.load(std::memory_order_acquire);
++    if (!holder->context->completed.exchange(true)) {
+         LOG(ERROR) << "GLib task discarded before it could run";
+-        context->completed = true;
+-        context->result.set_value(-EIO);
++        holder->context->result.set_value(-EIO);
+     }
++    delete holder;
++}
++
++void AttachTask(const GlibWorker::Task& task, std::promise<int32_t>&& result) {
++    auto* holder = new TaskHolder{std::make_shared<TaskContext>()};
++    holder->context->task = task;
++    holder->context->result = std::move(result);
++    holder->queued.store(true, std::memory_order_release);
++
++    /*
++     * Attach the task as an idle source instead of using
++     * g_main_context_invoke(): the latter runs the callback on the calling
++     * thread whenever that thread can acquire the context, which defeats the
++     * whole purpose of this class. libssc is not thread safe and its
++     * *_sync() helpers iterate the default main context, so its calls must
++     * happen on the thread running that context.
++     *
++     * g_source_attach() only queues the source and wakes the context, so the
++     * task is always dispatched by the worker thread.
++     */
++    GSource* source = g_idle_source_new();
++    g_source_set_priority(source, G_PRIORITY_DEFAULT);
++    g_source_set_callback(source, TaskTrampoline, holder, TaskDestroyed);
++    g_source_attach(source, g_main_context_default());
++    g_source_unref(source);
+ }
+ 
+ }  // namespace
+@@ -78,6 +132,10 @@ void GlibWorker::Stop() {
+ }
+ 
+ int32_t GlibWorker::Invoke(const Task& task) {
++    return Invoke(task, std::chrono::milliseconds(-1));
++}
++
++int32_t GlibWorker::Invoke(const Task& task, std::chrono::milliseconds timeout) {
+     if (!running_.load()) {
+         LOG(ERROR) << "GLib worker not running";
+         return -EIO;
+@@ -88,27 +146,18 @@ int32_t GlibWorker::Invoke(const Task& task) {
+         return task();
+     }
+ 
+-    InvokeContext context;
+-    context.task = &task;
+-    std::future<int32_t> future = context.result.get_future();
+-
+-    /*
+-     * Attach the task as an idle source instead of using
+-     * g_main_context_invoke(): the latter runs the callback on the calling
+-     * thread whenever that thread can acquire the context, which defeats the
+-     * whole purpose of this class. libssc is not thread safe and its
+-     * *_sync() helpers iterate the default main context, so its calls must
+-     * happen on the thread running that context.
+-     *
+-     * g_source_attach() only queues the source and wakes the context, so the
+-     * task is always dispatched by the worker thread.
+-     */
+-    GSource* source = g_idle_source_new();
+-    g_source_set_priority(source, G_PRIORITY_DEFAULT);
+-    g_source_set_callback(source, InvokeTrampoline, &context, InvokeDestroyed);
+-    g_source_attach(source, g_main_context_default());
+-    g_source_unref(source);
++    std::promise<int32_t> result;
++    std::future<int32_t> future = result.get_future();
++    AttachTask(task, std::move(result));
+ 
++    // A negative timeout waits indefinitely (the historical behaviour).
++    if (timeout < std::chrono::milliseconds::zero()) {
++        return future.get();
++    }
++    if (future.wait_for(timeout) != std::future_status::ready) {
++        LOG(ERROR) << "GLib task did not finish within " << timeout.count() << " ms";
++        return -ETIMEDOUT;
++    }
+     return future.get();
+ }
+ 
+diff --git a/libraries/libsensors_libssc/GlibWorker.h b/libraries/libsensors_libssc/GlibWorker.h
+index 52f6ef318bdd..3d06d9f4b58a 100644
+--- a/libraries/libsensors_libssc/GlibWorker.h
++++ b/libraries/libsensors_libssc/GlibWorker.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <chrono>
+ #include <cstdint>
+ #include <functional>
+ #include <thread>
+@@ -45,6 +46,13 @@ class GlibWorker {
+     // Must not be called from the worker thread outside of a dispatch.
+     int32_t Invoke(const Task& task);
+ 
++    // Same as above, but stops waiting after `timeout` and returns
++    // -ETIMEDOUT. The task itself is not cancelled: it may still run on the
++    // worker thread afterwards, so a late completion must be safe for the
++    // caller (or reconciled afterwards). A negative timeout waits
++    // indefinitely. Inline (re-entrant) calls cannot time out.
++    int32_t Invoke(const Task& task, std::chrono::milliseconds timeout);
++
+   private:
+     void Run();
+ 
+diff --git a/libraries/libsensors_libssc/README.md b/libraries/libsensors_libssc/README.md
+index f0feee88063a..525d5eb3602b 100644
+--- a/libraries/libsensors_libssc/README.md
++++ b/libraries/libsensors_libssc/README.md
+@@ -21,6 +21,28 @@ Sensor name, vendor and sample rate come from the attributes reported by the
+ DSP. The DSP streams continuous sensors at a single fixed rate; slower rates
+ requested by the framework are obtained by decimation.
+ 
++Handles are fixed per sensor kind and never depend on discovery order or on
++which other sensors are present: accelerometer 1, gyroscope 2, magnetometer 3,
++light 4, proximity 5, orientation (compass/rotation vector) 6. The backend
++exports `kSensorBackendFlagStableHandles` and
++`GetSensorBackendStableHandleMax()` so the frontend uses these as global
++handles and leaves a gap when a kind is missing.
++
++Discovery with `ssc.discovery_wait_ms > 0` keeps the sensors already found and
++retries only the missing kinds. The first pass always looks up every
++configured kind, even if a slow lookup (for example libssc waiting for the
++registry service to appear) consumed the deadline; once the service is up the
++other kinds answer immediately. Only repeated passes for missing kinds are
++bounded by the deadline. If the first pass itself overran the deadline and a
++kind is still missing, one short grace window (2 s, `SSC_DISCOVERY_GRACE_MS`)
++retries the missing kinds once, so a sensor that needs a moment after the
++service came up is still found. An error `SSC_SENSOR_ERROR_NO_SERVICE` (the
++libssc registry retry loop gave up; distinct from "no such sensor", which
++completes without a GError) stops discovery immediately instead of repeating
++that long wait for the remaining kinds. At the end of discovery a warning
++lists the missing kinds, e.g.
++`SSC sensor discovery incomplete: found 5 of 6 configured sensor(s), missing kind(s): accel`.
++
+ ## Threading
+ 
+ libssc emits its `measurement` signals from the GLib default main context and
+@@ -38,7 +60,7 @@ of `accel`, `gyro`, `magn`, `light`, `proximity`, `compass`.
+ | Key                          | Meaning                                                            |
+ |------------------------------|--------------------------------------------------------------------|
+ | `ssc.sensors`                | Comma separated list of kinds to expose (default: all)             |
+-| `ssc.discovery_wait_ms`      | Keep retrying discovery for this long while the DSP boots (default 0) |
++| `ssc.discovery_wait_ms`      | Total deadline for discovery while the DSP boots; missing kinds are retried incrementally (default 0) |
+ | `ssc.<kind>.name`            | Sensor name                                                        |
+ | `ssc.<kind>.vendor`          | Vendor string                                                      |
+ | `ssc.<kind>.power`           | Power estimate (mA)                                                |
+diff --git a/libraries/libsensors_libssc/SscBackend.cpp b/libraries/libsensors_libssc/SscBackend.cpp
+index 58a4f775a037..530c96819dca 100644
+--- a/libraries/libsensors_libssc/SscBackend.cpp
++++ b/libraries/libsensors_libssc/SscBackend.cpp
+@@ -12,21 +12,83 @@
+ #include <libsensors_common/SensorEvents.h>
+ #include <libsensors_common/Settings.h>
+ 
++#include <algorithm>
+ #include <cerrno>
+ #include <chrono>
++#include <string>
+ #include <thread>
+ 
+ namespace aidl::android::hardware::sensors::mainline {
+ 
+ namespace {
+ 
+-constexpr int kDiscoveryRetryMs = 1000;
++#ifndef SSC_DISCOVERY_RETRY_MS
++#define SSC_DISCOVERY_RETRY_MS 1000
++#endif
++constexpr int64_t kDiscoveryRetryMs = SSC_DISCOVERY_RETRY_MS;
++/*
++ * If the first discovery pass itself overruns the deadline (a libssc lookup
++ * can spend a long time waiting for the sensor service to appear) and a kind
++ * is still missing, retry the missing kinds for this short grace window once.
++ * This is on top of the configured deadline only in that case; it stays far
++ * below the system_server watchdog (60 s). Overridable for the test.
++ */
++#ifndef SSC_DISCOVERY_GRACE_MS
++#define SSC_DISCOVERY_GRACE_MS 2000
++#endif
++constexpr int64_t kDiscoveryGraceMs = SSC_DISCOVERY_GRACE_MS;
++/*
++ * How long a binder thread waits for the worker to bring a stream into the
++ * requested state. A definite failure within this bound is reported to the
++ * framework; anything slower (the DSP taking its time for the first enable)
++ * keeps being worked on in the background while the sensor is wanted, so
++ * activate never fails for it and never blocks batch, flush or another
++ * sensor for longer than this. Overridable for the standalone test in
++ * reports/sensor/test/.
++ */
++#ifndef SSC_ACTIVATE_WAIT_MS
++#define SSC_ACTIVATE_WAIT_MS 2000
++#endif
++constexpr std::chrono::milliseconds kActivateWait{SSC_ACTIVATE_WAIT_MS};
+ 
+ const SscSensorKind kAllKinds[] = {
+         SscSensorKind::kAccelerometer, SscSensorKind::kGyroscope, SscSensorKind::kMagnetometer,
+         SscSensorKind::kLight,         SscSensorKind::kProximity, SscSensorKind::kCompass,
+ };
+ 
++/*
++ * Fixed backend-local handle per sensor kind. The values are also the global
++ * handles exposed to Android (see kSensorBackendFlagStableHandles): they must
++ * never depend on discovery order or on which other sensors are present, so a
++ * missing sensor leaves a gap instead of renumbering the rest. libssc may
++ * return sensors in any order; the sensor list is built from this mapping.
++ */
++constexpr int32_t kAccelerometerHandle = 1;
++constexpr int32_t kGyroscopeHandle = 2;
++constexpr int32_t kMagnetometerHandle = 3;
++constexpr int32_t kLightHandle = 4;
++constexpr int32_t kProximityHandle = 5;
++constexpr int32_t kCompassHandle = 6;
++constexpr int32_t kMaxStableHandle = kCompassHandle;
++
++constexpr int32_t FixedHandleForKind(SscSensorKind kind) {
++    switch (kind) {
++        case SscSensorKind::kAccelerometer:
++            return kAccelerometerHandle;
++        case SscSensorKind::kGyroscope:
++            return kGyroscopeHandle;
++        case SscSensorKind::kMagnetometer:
++            return kMagnetometerHandle;
++        case SscSensorKind::kLight:
++            return kLightHandle;
++        case SscSensorKind::kProximity:
++            return kProximityHandle;
++        case SscSensorKind::kCompass:
++            return kCompassHandle;
++    }
++    return 0;
++}
++
+ std::vector<SscSensorKind> ConfiguredKinds() {
+     std::vector<SscSensorKind> kinds;
+     std::string configured = Settings::Get().GetString("ssc.sensors", "");
+@@ -53,7 +115,11 @@ std::vector<SscSensorKind> ConfiguredKinds() {
+ 
+ }  // namespace
+ 
+-DEFINE_SENSOR_BACKEND(SscBackend, 0)
++DEFINE_SENSOR_BACKEND(SscBackend, kSensorBackendFlagStableHandles)
++
++extern "C" __attribute__((visibility("default"))) int32_t GetSensorBackendStableHandleMax() {
++    return kMaxStableHandle;
++}
+ 
+ SscBackend::SscBackend() = default;
+ 
+@@ -78,35 +144,128 @@ void SscBackend::OnEvent(const Event& event, bool wakeup) {
+ void SscBackend::DiscoverSensors() {
+     // Runs on the GLib worker thread. The sensor DSP may still be booting
+     // when the HAL starts; optionally keep trying for a while.
+-    const int64_t wait_ms = Settings::Get().GetInt("ssc.discovery_wait_ms", 0);
+-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+-    std::vector<SscSensorKind> kinds = ConfiguredKinds();
++    const int64_t wait_ms =
++            std::max<int64_t>(Settings::Get().GetInt("ssc.discovery_wait_ms", 0), 0);
++    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
++    const std::vector<SscSensorKind> kinds = ConfiguredKinds();
++    auto found_kind = [this](SscSensorKind kind) {
++        for (const auto& [handle, sensor] : sensors_) {
++            if (sensor->GetKind() == kind) return true;
++        }
++        return false;
++    };
++
++    bool first_pass = true;
++    bool grace_used = false;
++    bool service_unavailable = false;
+ 
+     while (true) {
++        bool stopped_for_deadline = false;
+         for (SscSensorKind kind : kinds) {
+-            bool already = false;
+-            for (const auto& [handle, sensor] : sensors_) {
+-                if (sensor->GetKind() == kind) already = true;
+-            }
+-            if (already) {
++            if (found_kind(kind)) {
+                 continue;
+             }
+-            std::unique_ptr<SscSensor> sensor = SscSensor::Create(kind, next_handle_);
++            /*
++             * The first pass always looks up every configured kind, even if
++             * a slow libssc lookup (waiting for the sensor service to appear)
++             * consumed the whole deadline: once the service is there, the
++             * other kinds answer immediately. Only repeated passes for
++             * missing kinds are bounded by the deadline.
++             */
++            if (!first_pass && wait_ms > 0 &&
++                std::chrono::steady_clock::now() >= deadline) {
++                stopped_for_deadline = true;
++                break;
++            }
++            const int32_t handle = FixedHandleForKind(kind);
++            SscSensorCreateStatus status = SscSensorCreateStatus::kNotFound;
++            std::unique_ptr<SscSensor> sensor = SscSensor::Create(kind, handle, &status);
++            if (status == SscSensorCreateStatus::kNoService) {
++                /*
++                 * libssc already spent its full retry loop waiting for the
++                 * registry service. Do not pay that wait again for every
++                 * remaining kind.
++                 */
++                service_unavailable = true;
++                LOG(WARNING) << "SSC sensor discovery stopped: sensor service unavailable during '"
++                             << SscSensorKindName(kind) << "' lookup";
++                break;
++            }
+             if (!sensor) {
+                 continue;
+             }
+-            next_handle_++;
+             sensor->SetCallback(
+                     [this](const Event& event, bool wakeup) { OnEvent(event, wakeup); });
+             LOG(INFO) << "SSC sensor discovered: " << sensor->Describe();
+-            sensors_[sensor->GetHandle()] = std::move(sensor);
++            sensors_[handle] = std::move(sensor);
+         }
+-        if (sensors_.size() == kinds.size() || std::chrono::steady_clock::now() >= deadline) {
++        const bool was_first_pass = first_pass;
++        first_pass = false;
++        if (service_unavailable) {
+             break;
+         }
+-        LOG(INFO) << "Waiting for the sensor DSP (" << sensors_.size() << "/" << kinds.size()
++        size_t found = 0;
++        for (SscSensorKind kind : kinds) {
++            if (found_kind(kind)) found++;
++        }
++        if (found == kinds.size()) {
++            break;
++        }
++        auto now = std::chrono::steady_clock::now();
++        if (now >= deadline) {
++            /*
++             * If the first pass overran the deadline and a kind is still
++             * missing, the service may just have come up and a sensor may
++             * need a moment more. Allow one short grace window from here;
++             * later passes never extend the deadline again.
++             */
++            if (was_first_pass && wait_ms > 0 && !grace_used) {
++                deadline = now + std::chrono::milliseconds(kDiscoveryGraceMs);
++                grace_used = true;
++                LOG(INFO) << "SSC discovery deadline passed after the first pass, "
++                          << "retrying missing kinds for " << kDiscoveryGraceMs << " ms";
++            } else {
++                break;
++            }
++        }
++        if (stopped_for_deadline && std::chrono::steady_clock::now() >= deadline) {
++            break;
++        }
++        now = std::chrono::steady_clock::now();
++        const auto remaining =
++                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
++        if (remaining.count() <= 0) {
++            break;
++        }
++        const int64_t sleep_ms = std::min<int64_t>(kDiscoveryRetryMs, remaining.count());
++        if (sleep_ms <= 0) {
++            break;
++        }
++        LOG(INFO) << "Waiting for the sensor DSP (" << found << "/" << kinds.size()
+                   << " sensors found)";
+-        std::this_thread::sleep_for(std::chrono::milliseconds(kDiscoveryRetryMs));
++        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
++    }
++
++    std::string missing;
++    size_t found = 0;
++    for (SscSensorKind kind : kinds) {
++        if (found_kind(kind)) {
++            found++;
++            continue;
++        }
++        if (!missing.empty()) missing += ", ";
++        missing += SscSensorKindName(kind);
++    }
++    if (missing.empty()) {
++        LOG(INFO) << "SSC sensor discovery complete: " << found << " of " << kinds.size()
++                  << " configured sensor(s)";
++    } else if (service_unavailable) {
++        LOG(WARNING) << "SSC sensor discovery stopped: sensor service unavailable; found "
++                     << found << " of " << kinds.size()
++                     << " configured sensor(s), missing kind(s): " << missing;
++    } else {
++        LOG(WARNING) << "SSC sensor discovery incomplete: found " << found << " of "
++                     << kinds.size() << " configured sensor(s), missing kind(s): " << missing;
+     }
+ }
+ 
+@@ -127,23 +286,45 @@ int32_t SscBackend::Initialize(const PostEventsCallback& callback) {
+ 
+ void SscBackend::Deinitialize() {
+     if (worker_.IsRunning()) {
+-        worker_.Invoke([this]() {
+-            for (auto& [handle, sensor] : sensors_) {
+-                if (sensor->IsActive()) {
+-                    sensor->Activate(false);
+-                }
+-            }
+-            // GObjects must be released on the thread owning the main context.
+-            sensors_.clear();
+-            return 0;
+-        });
++        worker_.Invoke(
++                [this]() {
++                    /*
++                     * A slow task (an open waiting inside libssc) iterates the
++                     * main context from within its own dispatch, which can run
++                     * this task nested inside it. Destroying the sensors then
++                     * would pull them away from under the still-running task:
++                     * defer the cleanup, the worker is stopped below and the
++                     * map is cleared after the join. In that case active
++                     * streams are not closed individually, the QMI client
++                     * goes away with the sensor objects right after.
++                     */
++                    if (g_main_depth() > 1) {
++                        LOG(WARNING) << "Deferring SSC backend cleanup, the GLib worker is busy";
++                        return 0;
++                    }
++                    for (auto& [handle, sensor] : sensors_) {
++                        // Stop background open retries before anything else.
++                        sensor->CancelOpenRetry();
++                        // Clears the wanted state; a stream still opening
++                        // reconciles to closed on its own.
++                        sensor->Activate(false);
++                    }
++                    // GObjects must be released on the thread owning the main context.
++                    sensors_.clear();
++                    return 0;
++                },
++                kActivateWait);
+         worker_.Stop();
+     }
+     // Leave a clean slate: Initialize() may be called again to retry
+     // discovery while the frontend waits for late sensors.
+     std::lock_guard<std::mutex> lock(mutex_);
++    for (auto& [handle, sensor] : sensors_) {
++        // The worker is stopped, no retry can fire anymore: drop the source
++        // before the objects go away.
++        sensor->CancelOpenRetry();
++    }
+     sensors_.clear();
+-    next_handle_ = 1;
+     post_events_ = nullptr;
+     LOG(INFO) << "SSC backend deinitialized";
+ }
+@@ -168,9 +349,22 @@ int32_t SscBackend::Activate(int32_t sensor_handle, bool enabled) {
+     if (sensor == nullptr) {
+         return -EINVAL;
+     }
+-    int32_t ret = worker_.Invoke([sensor, enabled]() { return sensor->Activate(enabled); });
++
++    int32_t ret = worker_.Invoke([sensor, enabled]() { return sensor->Activate(enabled); },
++                                 kActivateWait);
++    const bool pending = (ret == -ETIMEDOUT);
++    if (pending) {
++        /*
++         * The worker is still working on the requested state (an open or
++         * close waiting inside libssc, or queued behind one): report success,
++         * the sensor's wanted state reconciles the stream when it completes
++         * and a slow DSP is retried in the background. Failing activate here
++         * would make SensorService drop the listener until its next cycle.
++         */
++        ret = 0;
++    }
+     LOG(INFO) << "SSC sensor " << sensor_handle << (enabled ? " activated" : " deactivated")
+-              << " -> " << ret;
++              << (pending ? " (pending)" : "") << " -> " << ret;
+     return ret;
+ }
+ 
+diff --git a/libraries/libsensors_libssc/SscBackend.h b/libraries/libsensors_libssc/SscBackend.h
+index 564fdb7a8fe2..e12d12c8669c 100644
+--- a/libraries/libsensors_libssc/SscBackend.h
++++ b/libraries/libsensors_libssc/SscBackend.h
+@@ -50,8 +50,8 @@ class SscBackend : public ISensorBackend {
+     // thread.
+     std::mutex mutex_;
+     GlibWorker worker_;
++    // Keyed by the fixed per-kind handle (see FixedHandleForKind()).
+     std::map<int32_t, std::unique_ptr<SscSensor>> sensors_;
+-    int32_t next_handle_ = 1;
+     // Written only while the worker is stopped.
+     PostEventsCallback post_events_;
+     std::atomic<bool> paused_{false};
+diff --git a/libraries/libsensors_libssc/SscSensor.cpp b/libraries/libsensors_libssc/SscSensor.cpp
+index 66fca917d836..e3f74bb5d1e3 100644
+--- a/libraries/libsensors_libssc/SscSensor.cpp
++++ b/libraries/libsensors_libssc/SscSensor.cpp
+@@ -29,6 +29,16 @@ constexpr int32_t kOneSecondUs = 1000 * 1000;
+ constexpr int32_t kMinDelayFloorUs = 5000;
+ constexpr float kProximityNearCm = 0.0f;
+ constexpr float kProximityFarCm = 5.0f;
++/*
++ * The DSP can need a long time for the first enable (43 s were observed on a
++ * healthy boot). After a failed open, retry in the background so the sensor
++ * still comes up without a reboot. Overridable for the standalone test in
++ * reports/sensor/test/.
++ */
++#ifndef SSC_OPEN_RETRY_DELAY_MS
++#define SSC_OPEN_RETRY_DELAY_MS 5000
++#endif
++constexpr guint kOpenRetryDelayMs = SSC_OPEN_RETRY_DELAY_MS;
+ 
+ struct KindInfo {
+     SscSensorKind kind;
+@@ -89,13 +99,19 @@ SscSensor::SscSensor(SscSensorKind kind, int32_t handle, SSCSensor* sensor)
+ }
+ 
+ SscSensor::~SscSensor() {
++    // A pending retry source must never outlive this object.
++    CancelOpenRetry();
+     Disconnect();
+     if (sensor_ != nullptr) {
+         g_object_unref(sensor_);
+     }
+ }
+ 
+-std::unique_ptr<SscSensor> SscSensor::Create(SscSensorKind kind, int32_t handle) {
++std::unique_ptr<SscSensor> SscSensor::Create(SscSensorKind kind, int32_t handle,
++                                             SscSensorCreateStatus* status) {
++    if (status != nullptr) {
++        *status = SscSensorCreateStatus::kNotFound;
++    }
+     GError* error = nullptr;
+     SSCSensor* sensor = nullptr;
+     switch (kind) {
+@@ -119,10 +135,32 @@ std::unique_ptr<SscSensor> SscSensor::Create(SscSensorKind kind, int32_t handle)
+             break;
+     }
+     if (sensor == nullptr) {
+-        LOG(INFO) << "SSC " << SscSensorKindName(kind) << " not available: " << ErrorMessage(error);
++        /*
++         * "No such sensor" completes the libssc task as boolean FALSE with no
++         * GError; only SSC_SENSOR_ERROR_NO_SERVICE means the registry/service
++         * itself was unavailable after libssc's retry loop. Other errors
++         * (client/QRTR/QMI failures) are not treated as NO_SERVICE either.
++         */
++        const bool no_service =
++                error != nullptr &&
++                g_error_matches(error, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_NO_SERVICE);
++        if (status != nullptr) {
++            *status = no_service ? SscSensorCreateStatus::kNoService
++                                 : SscSensorCreateStatus::kNotFound;
++        }
++        if (no_service) {
++            LOG(WARNING) << "SSC " << SscSensorKindName(kind)
++                         << " lookup failed: sensor service unavailable: " << ErrorMessage(error);
++        } else {
++            LOG(INFO) << "SSC " << SscSensorKindName(kind)
++                      << " not available: " << ErrorMessage(error);
++        }
+         g_clear_error(&error);
+         return nullptr;
+     }
++    if (status != nullptr) {
++        *status = SscSensorCreateStatus::kOk;
++    }
+     return std::unique_ptr<SscSensor>(new SscSensor(kind, handle, sensor));
+ }
+ 
+@@ -236,52 +274,121 @@ void SscSensor::Disconnect() {
+ }
+ 
+ int32_t SscSensor::Activate(bool enabled) {
+-    if (active_.load() == enabled) {
++    // The last request wins; the loop below converges the stream to it.
++    wanted_.store(enabled);
++    return ApplyWantedState();
++}
++
++/*
++ * Brings the stream in line with wanted_. Runs on the GLib worker thread;
++ * while an operation waits inside libssc, the context dispatches further
++ * requests nested on this same thread, so wanted_ is re-checked after every
++ * step and the last requested state always wins.
++ *
++ * Returns 0 when the stream matches wanted_, when it is being worked on in
++ * the background, and for a slow-DSP timeout (the open stays wanted and is
++ * retried); a definite failure that happens quickly returns -EIO.
++ */
++int32_t SscSensor::ApplyWantedState() {
++    // An open or close is already in flight on this thread: its loop
++    // converges to the (possibly changed) wanted state.
++    if (pending_.exchange(true)) {
+         return 0;
+     }
+-    GError* error = nullptr;
+-    gboolean ok = FALSE;
+-    if (enabled) {
+-        last_emit_ns_ = 0;
+-        last_event_.reset();
+-        // Connect before opening so that the first report is not missed.
+-        Connect();
+-        switch (kind_) {
+-            case SscSensorKind::kAccelerometer:
+-                ok = ssc_sensor_accelerometer_open_sync(SSC_SENSOR_ACCELEROMETER(sensor_), nullptr,
+-                                                        &error);
+-                break;
+-            case SscSensorKind::kGyroscope:
+-                ok = ssc_sensor_gyroscope_open_sync(SSC_SENSOR_GYROSCOPE(sensor_), nullptr, &error);
+-                break;
+-            case SscSensorKind::kMagnetometer:
+-                ok = ssc_sensor_magnetometer_open_sync(SSC_SENSOR_MAGNETOMETER(sensor_), nullptr,
+-                                                       &error);
++
++    int32_t ret = 0;
++    while (true) {
++        GError* error = nullptr;
++        gboolean ok = FALSE;
++
++        if (wanted_.load()) {
++            if (active_.load()) {
+                 break;
+-            case SscSensorKind::kLight:
+-                ok = ssc_sensor_light_open_sync(SSC_SENSOR_LIGHT(sensor_), nullptr, &error);
++            }
++            // A direct request supersedes a pending retry timer.
++            CancelOpenRetry();
++            // Connect before opening so that the first report is not missed.
++            Connect();
++            switch (kind_) {
++                case SscSensorKind::kAccelerometer:
++                    ok = ssc_sensor_accelerometer_open_sync(SSC_SENSOR_ACCELEROMETER(sensor_),
++                                                            nullptr, &error);
++                    break;
++                case SscSensorKind::kGyroscope:
++                    ok = ssc_sensor_gyroscope_open_sync(SSC_SENSOR_GYROSCOPE(sensor_), nullptr,
++                                                        &error);
++                    break;
++                case SscSensorKind::kMagnetometer:
++                    ok = ssc_sensor_magnetometer_open_sync(SSC_SENSOR_MAGNETOMETER(sensor_),
++                                                           nullptr, &error);
++                    break;
++                case SscSensorKind::kLight:
++                    ok = ssc_sensor_light_open_sync(SSC_SENSOR_LIGHT(sensor_), nullptr, &error);
++                    break;
++                case SscSensorKind::kProximity:
++                    ok = ssc_sensor_proximity_open_sync(SSC_SENSOR_PROXIMITY(sensor_), nullptr,
++                                                        &error);
++                    break;
++                case SscSensorKind::kCompass:
++                    ok = ssc_sensor_compass_open_sync(SSC_SENSOR_COMPASS(sensor_), nullptr,
++                                                      &error);
++                    break;
++            }
++            if (!ok) {
++                const bool timed_out =
++                        error != nullptr && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
++                LOG(WARNING) << "Failed to open SSC " << SscSensorKindName(kind_) << ": "
++                             << ErrorMessage(error);
++                g_clear_error(&error);
++                Disconnect();
++                if (timed_out) {
++                    // Slow DSP, not a definite failure: the caller reported
++                    // success long ago (or gave up waiting). Keep the request
++                    // wanted and retry in the background.
++                    if (wanted_.load()) {
++                        ScheduleOpenRetry();
++                    }
++                    ret = 0;
++                    break;
++                }
++                // Definite failure: report it, unless the state changed.
++                ret = wanted_.load() ? -EIO : 0;
+                 break;
+-            case SscSensorKind::kProximity:
+-                ok = ssc_sensor_proximity_open_sync(SSC_SENSOR_PROXIMITY(sensor_), nullptr, &error);
++            }
++            active_.store(true);
++            // A fresh stream starts with a clean filtering state.
++            last_emit_ns_ = 0;
++            last_event_.reset();
++            if (wanted_.load()) {
++                LOG(INFO) << "SSC " << SscSensorKindName(kind_) << " opened";
++                ret = 0;
+                 break;
+-            case SscSensorKind::kCompass:
+-                ok = ssc_sensor_compass_open_sync(SSC_SENSOR_COMPASS(sensor_), nullptr, &error);
++            }
++            // Deactivated while the open was waiting: the loop below closes
++            // the stream the DSP has just enabled.
++            LOG(WARNING) << "SSC " << SscSensorKindName(kind_)
++                         << " was deactivated during open, closing it again";
++        } else {
++            CancelOpenRetry();
++            if (!active_.load()) {
++                ret = 0;
+                 break;
+-        }
+-        if (!ok) {
+-            LOG(ERROR) << "Failed to open SSC " << SscSensorKindName(kind_) << ": "
+-                       << ErrorMessage(error);
+-            g_clear_error(&error);
++            }
++            active_.store(false);
+             Disconnect();
+-            return -EIO;
++            CloseStream();
++            // wanted_ may have changed while the close was waiting: loop
++            // around and converge again.
+         }
+-        active_.store(true);
+-        LOG(INFO) << "SSC " << SscSensorKindName(kind_) << " opened";
+-        return 0;
+     }
++    pending_.store(false);
++    return ret;
++}
++
++int32_t SscSensor::CloseStream() {
++    GError* error = nullptr;
++    gboolean ok = FALSE;
+ 
+-    active_.store(false);
+-    Disconnect();
+     switch (kind_) {
+         case SscSensorKind::kAccelerometer:
+             ok = ssc_sensor_accelerometer_close_sync(SSC_SENSOR_ACCELEROMETER(sensor_), nullptr,
+@@ -313,6 +420,42 @@ int32_t SscSensor::Activate(bool enabled) {
+     return 0;
+ }
+ 
++/*
++ * One attempt of the background open retry. Runs on the GLib worker thread
++ * as a timeout source; ApplyWantedState() re-arms the chain when the DSP
++ * stays silent. The chain is stopped by a successful open, a deactivate or
++ * the backend teardown (CancelOpenRetry()).
++ */
++gboolean SscSensor::RetryOpen(gpointer user_data) {
++    auto* self = static_cast<SscSensor*>(user_data);
++
++    // One-shot: the source destroys itself on G_SOURCE_REMOVE.
++    self->retry_timeout_id_ = 0;
++
++    LOG(INFO) << "Retrying open of SSC " << SscSensorKindName(self->kind_);
++    // Does not force wanted_: a deactivate cancels the timer, but if one
++    // still slips through, ApplyWantedState() respects the current state.
++    self->ApplyWantedState();
++
++    return G_SOURCE_REMOVE;
++}
++
++void SscSensor::ScheduleOpenRetry() {
++    if (retry_timeout_id_ != 0) {
++        return;
++    }
++    LOG(INFO) << "Retrying open of SSC " << SscSensorKindName(kind_) << " in " << kOpenRetryDelayMs
++              << " ms";
++    retry_timeout_id_ = g_timeout_add(kOpenRetryDelayMs, (GSourceFunc)RetryOpen, this);
++}
++
++void SscSensor::CancelOpenRetry() {
++    if (retry_timeout_id_ != 0) {
++        g_source_remove(retry_timeout_id_);
++        retry_timeout_id_ = 0;
++    }
++}
++
+ void SscSensor::Emit(Event event) {
+     if (!active_.load() || !callback_) {
+         return;
+diff --git a/libraries/libsensors_libssc/SscSensor.h b/libraries/libsensors_libssc/SscSensor.h
+index 1a24142bf58e..e9aa79c15922 100644
+--- a/libraries/libsensors_libssc/SscSensor.h
++++ b/libraries/libsensors_libssc/SscSensor.h
+@@ -32,6 +32,14 @@ enum class SscSensorKind {
+ 
+ const char* SscSensorKindName(SscSensorKind kind);
+ 
++// Result of one libssc sensor lookup, used by the backend to distinguish an
++// absent sensor kind from the sensor service itself not being available.
++enum class SscSensorCreateStatus {
++    kOk,
++    kNotFound,
++    kNoService,
++};
++
+ /*
+  * One sensor exposed by libssc.
+  *
+@@ -47,8 +55,9 @@ class SscSensor {
+     using EventCallback = std::function<void(const Event& event, bool wakeup)>;
+ 
+     // Creates the libssc object synchronously; returns nullptr when the DSP does
+-    // not provide this sensor kind.
+-    static std::unique_ptr<SscSensor> Create(SscSensorKind kind, int32_t handle);
++    // not provide this sensor kind or its service is unavailable.
++    static std::unique_ptr<SscSensor> Create(SscSensorKind kind, int32_t handle,
++                                             SscSensorCreateStatus* status = nullptr);
+ 
+     ~SscSensor();
+ 
+@@ -63,9 +72,19 @@ class SscSensor {
+     void SetCallback(EventCallback callback) { callback_ = std::move(callback); }
+     void SetPeriodNs(int64_t period_ns);
+ 
+-    // Opens/closes the libssc stream. Returns 0 or a negative errno.
++    /*
++     * Activates or deactivates the libssc stream. The last request wins: it
++     * sets the wanted state and returns 0 as soon as the stream matches it,
++     * or while an open or close is still being tried on the worker (the
++     * wanted state is reconciled when it completes, and a slow DSP is
++     * retried in the background). Only a definite failure that happens
++     * quickly returns a negative errno. Worker thread.
++     */
+     int32_t Activate(bool enabled);
+ 
++    // Stops the background open retry scheduled by a failed open.
++    void CancelOpenRetry();
++
+     std::string Describe() const;
+ 
+   private:
+@@ -75,6 +94,11 @@ class SscSensor {
+     void Connect();
+     void Disconnect();
+     void Emit(Event event);
++    // Brings the stream in line with wanted_, retrying while it is wanted.
++    int32_t ApplyWantedState();
++    int32_t CloseStream();
++    void ScheduleOpenRetry();
++    static gboolean RetryOpen(gpointer user_data);
+ 
+     static void OnVec3(SSCSensor* sensor, gfloat x, gfloat y, gfloat z, gpointer user_data);
+     static void OnScalar(SSCSensor* sensor, gfloat value, gpointer user_data);
+@@ -91,6 +115,19 @@ class SscSensor {
+     std::atomic<int64_t> period_ns_;
+     gulong signal_id_ = 0;
+ 
++    // Last state requested through Activate(); drives the stream. Worker
++    // thread writes it, but it is read after operations that may have
++    // dispatched nested requests on this same thread.
++    std::atomic<bool> wanted_{false};
++    // Set while an open or close of this sensor is in flight on the worker
++    // thread; a re-entrant Activate() dispatched from its wait returns
++    // immediately and lets the running operation converge to wanted_.
++    std::atomic<bool> pending_{false};
++
++    // GLib worker thread only: source id of the pending background open
++    // retry, 0 when none is scheduled.
++    guint retry_timeout_id_ = 0;
++
+     // Filtering state (worker thread only).
+     int64_t last_emit_ns_ = 0;
+     std::optional<Event> last_event_;

@@ -1,0 +1,112 @@
+diff --git a/msm.c b/msm.c
+index 32168ebc0b8e..7d6cee34a27b 100644
+--- a/msm.c
++++ b/msm.c
+@@ -12,6 +12,7 @@
+ #include <errno.h>
+ #include <inttypes.h>
+ #include <msm_drm.h>
++#include <stdatomic.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -36,6 +37,11 @@
+ 
+ #define MSM_UBWC_TILING 1
+ 
++/* The bundled libdrm header predates MSM_BO_CACHED_COHERENT; value matches the kernel UAPI. */
++#ifndef MSM_BO_CACHED_COHERENT
++#define MSM_BO_CACHED_COHERENT 0x080000
++#endif
++
+ static const uint32_t render_target_formats[] = { DRM_FORMAT_ABGR8888,	   DRM_FORMAT_ARGB8888,
+ 						  DRM_FORMAT_RGB565,	   DRM_FORMAT_XBGR8888,
+ 						  DRM_FORMAT_XRGB8888,	   DRM_FORMAT_ABGR2101010,
+@@ -310,19 +316,86 @@ static int msm_init(struct driver *drv)
+ 	return 0;
+ }
+ 
++/*
++ * 0 = untested, 1 = MSM_BO_CACHED_COHERENT supported, 2 = rejected by kernel,
++ * 3 = probe in progress.
++ */
++static atomic_int cached_coherent_state;
++
+ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t height,
+ 				      uint32_t format, const uint64_t modifier)
+ {
+ 	struct drm_msm_gem_new req = { 0 };
++	bool wants_cached;
++	bool probing = false;
++	bool try_cached;
++	int state;
+ 	int ret;
+ 
+ 	bo->meta.tiling = (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED) ? MSM_UBWC_TILING : 0;
+ 	msm_calculate_layout(bo);
+ 
+-	req.flags = MSM_BO_WC | MSM_BO_SCANOUT;
++	/*
++	 * GPU-written buffers that are then read on the CPU (e.g. the RGB
++	 * encoder input surface converted to NV12 by v4l2_codec2) are slow
++	 * as write-combined mappings: uncached CPU reads cap 1080p recording
++	 * at about 5.7 fps. Use a cached coherent mapping for linear,
++	 * non-display/non-camera/non-video buffers when the kernel and GPU
++	 * support it; otherwise keep the legacy write-combined allocation.
++	 */
++	wants_cached = modifier == DRM_FORMAT_MOD_LINEAR &&
++		       (bo->meta.use_flags & BO_USE_SW_READ_OFTEN) &&
++		       !(bo->meta.use_flags & (BO_USE_SCANOUT | BO_USE_CAMERA_READ |
++					       BO_USE_CAMERA_WRITE | BO_USE_HW_VIDEO_DECODER |
++					       BO_USE_HW_VIDEO_ENCODER));
++
++	state = atomic_load_explicit(&cached_coherent_state, memory_order_acquire);
++	if (wants_cached && state == 0) {
++		int expected = 0;
++
++		if (atomic_compare_exchange_strong_explicit(&cached_coherent_state, &expected, 3,
++							    memory_order_acq_rel,
++							    memory_order_acquire)) {
++			probing = true;
++			state = 3;
++		} else {
++			state = expected;
++		}
++	}
++
++	try_cached = probing || (wants_cached && state == 1);
++	req.flags = try_cached ? MSM_BO_CACHED_COHERENT : (MSM_BO_WC | MSM_BO_SCANOUT);
+ 	req.size = bo->meta.total_size;
+ 
+ 	ret = drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_NEW, &req);
++	if (probing) {
++		if (!ret) {
++			atomic_store_explicit(&cached_coherent_state, 1, memory_order_release);
++		} else {
++			int err = errno;
++
++			if (err == EINVAL || err == EOPNOTSUPP) {
++				atomic_store_explicit(&cached_coherent_state, 2, memory_order_release);
++				drv_loge("MSM_BO_CACHED_COHERENT rejected (%s), falling back to write-combined buffers\n",
++					 strerror(err));
++			} else {
++				atomic_store_explicit(&cached_coherent_state, 0, memory_order_release);
++			}
++		}
++	} else if (ret && try_cached && (errno == EINVAL || errno == EOPNOTSUPP)) {
++		int expected = 1;
++
++		if (atomic_compare_exchange_strong_explicit(&cached_coherent_state, &expected, 2,
++							    memory_order_acq_rel,
++							    memory_order_acquire))
++			drv_loge("MSM_BO_CACHED_COHERENT rejected (%s), falling back to write-combined buffers\n",
++				 strerror(errno));
++	}
++
++	if (ret && try_cached) {
++		req.flags = MSM_BO_WC | MSM_BO_SCANOUT;
++		ret = drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_NEW, &req);
++	}
+ 	if (ret) {
+ 		drv_loge("DRM_IOCTL_MSM_GEM_NEW failed with %s\n", strerror(errno));
+ 		return -errno;

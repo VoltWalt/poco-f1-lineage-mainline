@@ -1,0 +1,5114 @@
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-xiaomi-beryllium-common.dtsi b/arch/arm64/boot/dts/qcom/sdm845-xiaomi-beryllium-common.dtsi
+index 765956ae8d7c..4a89feb2fdfd 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-xiaomi-beryllium-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-xiaomi-beryllium-common.dtsi
+@@ -183,6 +183,8 @@ cam_ldo: reg_cam_ldo {
+ 	cam0_avdd: reg_cam0_avdd {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "cam0_avdd";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
+ 		enable-active-high;
+ 		gpio = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+ 	};
+@@ -206,6 +208,25 @@ cam0_actuator_regulator: gpio-regulator@5 {
+ 		enable-active-high;
+ 		gpio = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+ 	};
++
++	cam2_avdd: reg_cam2_avdd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam2_avdd";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		enable-active-high;
++		gpio = <&tlmm 29 GPIO_ACTIVE_HIGH>;
++	};
++
++	cam2_dvdd: reg_cam2_dvdd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam2_dvdd";
++		regulator-min-microvolt = <1050000>;
++		regulator-max-microvolt = <1050000>;
++		regulator-enable-ramp-delay = <233>;
++		enable-active-high;
++		gpio = <&pm8998_gpios 9 GPIO_ACTIVE_HIGH>;
++	};
+ };
+ 
+ &adsp_pas {
+@@ -330,6 +351,15 @@ csiphy0_ep: endpoint {
+ 				remote-endpoint = <&imx363_ep>;
+ 			};
+ 		};
++
++		port@2 {
++			reg = <2>;
++			csiphy2_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&s5k3t1_ep>;
++			};
++		};
+ 	};
+ };
+ 
+@@ -362,18 +392,51 @@ camera@10 {
+ 
+ 		orientation = <1>;
+ 		rotation = <270>;
++		lens-focus = <&actuator>;
+ 
+ 		status = "okay";
+ 
+ 		port {
+ 			imx363_ep: endpoint {
+-				clock-lanes = <1>;
++				clock-lanes = <0>;
+ 				data-lanes = <1 2 3 4>;
+ 				link-frequencies = /bits/ 64 <636000000>;
+ 				remote-endpoint = <&csiphy0_ep>;
+ 			};
+ 		};
+ 	};
++
++	camera@2d {
++		compatible = "samsung,s5k3t1";
++		reg = <0x2d>;
++
++		reset-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam2_default &cam_mclk2_default>;
++
++		clocks = <&clock_camcc CAM_CC_MCLK2_CLK>;
++		clock-names = "xvclk";
++		assigned-clocks = <&clock_camcc CAM_CC_MCLK2_CLK>;
++		assigned-clock-rates = <24000000>;
++
++		vddio-supply = <&cam_iovdd>;
++		vdda-supply = <&cam2_avdd>;
++		vddd-supply = <&cam2_dvdd>;
++
++		orientation = <0>;
++		rotation = <90>;
++
++		status = "okay";
++
++		port {
++			s5k3t1_ep: endpoint {
++				clock-lanes = <0>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <300000000>;
++				remote-endpoint = <&csiphy2_ep>;
++			};
++		};
++	};
+ };
+ 
+ &cdsp_pas {
+@@ -650,8 +713,11 @@ &sound {
+ 	audio-routing =
+ 		"RX_BIAS", "MCLK",
+ 		"AMIC1", "MIC BIAS1",
++		"AMIC1", "MCLK",
+ 		"AMIC2", "MIC BIAS2",
+-		"AMIC3", "MIC BIAS3";
++		"AMIC2", "MCLK",
++		"AMIC3", "MIC BIAS3",
++		"AMIC3", "MCLK";
+ 
+ 	mm1-dai-link {
+ 		link-name = "MultiMedia1";
+@@ -770,6 +836,24 @@ avdd {
+ 		};
+ 	};
+ 
++	cam2_default: cam2_default {
++		rst {
++			pins = "gpio104";
++			function = "gpio";
++
++			drive-strength = <2>;
++			bias-disable;
++		};
++
++		avdd {
++			pins = "gpio29";
++			function = "gpio";
++
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
+ 	sdc2_default_state: sdc2-default-state {
+ 		clk-pins {
+ 			pins = "sdc2_clk";
+@@ -841,6 +925,12 @@ bluetooth {
+ 		vddrf-supply = <&vreg_l17a_1p3>;
+ 		vddch0-supply = <&vreg_l25a_3p3>;
+ 		max-speed = <3200000>;
++		/* WCN3990 NVM (crnv21.bin) carries a default BD_ADDR; without
++		 * local-bd-address the kernel marks hci0 HCI_UNCONFIGURED and
++		 * Android's Bluetooth HAL never sees the controller once the
++		 * firmware patch loads. Stored little-endian: 39:90:21:64:07:00.
++		 */
++		local-bd-address = [ 00 07 64 21 90 39 ];
+ 	};
+ };
+ 
+diff --git a/arch/arm64/boot/dts/qcom/sdm845.dtsi b/arch/arm64/boot/dts/qcom/sdm845.dtsi
+index f1e23a87c327..b4f2c29bccc3 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845.dtsi
+@@ -896,7 +896,7 @@ fastrpc_mem: fastrpc {
+ 			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+ 			alignment = <0x0 0x400000>;
+ 			size = <0x0 0x1000000>;
+-			reusable;
++			no-map;
+ 		};
+ 	};
+ 
+@@ -4563,6 +4563,10 @@ camss: camss@acb3000 {
+ 				 <&apps_smmu 0x0c08 0x0>,
+ 				 <&apps_smmu 0x0c10 0x8>;
+ 
++			interconnects = <&gladiator_noc MASTER_APPSS_PROC 0 &config_noc SLAVE_CAMERA_CFG 0>,
++					<&mmss_noc MASTER_CAMNOC_HF0 0 &mem_noc SLAVE_EBI1 0>;
++			interconnect-names = "ahb", "hf_0";
++
+ 			status = "disabled";
+ 
+ 			ports {
+@@ -5667,6 +5671,23 @@ cpu0_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu0_alert0>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu0_alert1>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu1-thermal {
+@@ -5693,6 +5714,23 @@ cpu1_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu1_alert0>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu1_alert1>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu2-thermal {
+@@ -5719,6 +5757,23 @@ cpu2_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu2_alert0>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu2_alert1>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu3-thermal {
+@@ -5745,6 +5800,23 @@ cpu3_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu3_alert0>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu3_alert1>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu4-thermal {
+@@ -5771,6 +5843,23 @@ cpu4_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu4_alert0>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu4_alert1>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu5-thermal {
+@@ -5797,6 +5886,23 @@ cpu5_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu5_alert0>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu5_alert1>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu6-thermal {
+@@ -5823,6 +5929,23 @@ cpu6_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu6_alert0>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu6_alert1>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu7-thermal {
+@@ -5849,6 +5972,23 @@ cpu7_crit: cpu-crit {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu7_alert0>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&cpu7_alert1>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++					<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		aoss0-thermal {
+diff --git a/arch/arm64/configs/sdm845.config b/arch/arm64/configs/sdm845.config
+index fbd105717fdd..a10ffdd5956d 100644
+--- a/arch/arm64/configs/sdm845.config
++++ b/arch/arm64/configs/sdm845.config
+@@ -32,6 +32,7 @@ CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS=m
+ CONFIG_SND_SOC_TAS2559=m
+ CONFIG_VIDEO_IMX363=m
+ CONFIG_VIDEO_BU64748=m
++CONFIG_VIDEO_S5K3T1=m
+ 
+ # Samsung S9 SM-G9600(starqltechn)
+ CONFIG_SND_SOC_MAX98512=m
+diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
+index e69d64c3db2d..f8a112e8991a 100644
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -134,6 +134,7 @@ struct edt_ft5x06_ts_data {
+ 	int offset_y;
+ 	int report_rate;
+ 	int max_support_points;
++	bool is_ft8719;
+ 	int point_len;
+ 	u8 tdata_cmd;
+ 	int tdata_len;
+@@ -150,6 +151,7 @@ struct edt_ft5x06_ts_data {
+ 
+ struct edt_i2c_chip_data {
+ 	int  max_support_points;
++	bool is_ft8719;
+ };
+ 
+ static const struct regmap_config edt_ft5x06_i2c_regmap_config = {
+@@ -295,6 +297,34 @@ static const struct regmap_config edt_M06_i2c_regmap_config = {
+ 	.write = edt_M06_i2c_write,
+ };
+ 
++static void edt_ft5x06_ts_release_all(struct edt_ft5x06_ts_data *tsdata)
++{
++	int i;
++
++	for (i = 0; i < tsdata->max_support_points; i++) {
++		input_mt_slot(tsdata->input, i);
++		input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER, false);
++	}
++
++	input_mt_sync_frame(tsdata->input);
++	input_sync(tsdata->input);
++}
++
++static void edt_ft5x06_ts_set_charger_filter(struct edt_ft5x06_ts_data *tsdata)
++{
++	int ret;
++
++	if (!tsdata->is_ft8719)
++		return;
++
++	/* Enable charger/noise immunity filter; optional on some firmware. */
++	ret = regmap_write(tsdata->regmap, 0x8b, 0x01);
++	if (ret)
++		dev_dbg_ratelimited(&tsdata->client->dev,
++				    "failed to enable noise immunity filter: %d\n",
++				    ret);
++}
++
+ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
+ {
+ 	struct edt_ft5x06_ts_data *tsdata = dev_id;
+@@ -309,6 +339,7 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
+ 	if (error) {
+ 		dev_err_ratelimited(dev, "Unable to fetch data, error: %d\n",
+ 				    error);
++		edt_ft5x06_ts_release_all(tsdata);
+ 		goto out;
+ 	}
+ 
+@@ -1157,6 +1188,7 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 	}
+ 
+ 	tsdata->max_support_points = chip_data->max_support_points;
++	tsdata->is_ft8719 = chip_data->is_ft8719;
+ 
+ 	tsdata->vcc = devm_regulator_get(&client->dev, "vcc");
+ 	if (IS_ERR(tsdata->vcc))
+@@ -1261,6 +1293,8 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 	 */
+ 	regmap_read(tsdata->regmap, 0x00, &val);
+ 
++	edt_ft5x06_ts_set_charger_filter(tsdata);
++
+ 	edt_ft5x06_ts_set_tdata_parameters(tsdata);
+ 	edt_ft5x06_ts_set_regs(tsdata);
+ 	edt_ft5x06_ts_get_defaults(&client->dev, tsdata);
+@@ -1355,6 +1389,8 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
+ 	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
+ 		return 0;
+ 
++	edt_ft5x06_ts_release_all(tsdata);
++
+ 	/* Enter hibernate mode. */
+ 	ret = regmap_write(tsdata->regmap, PMOD_REGISTER_OPMODE,
+ 			   PMOD_REGISTER_HIBERNATE);
+@@ -1444,6 +1480,8 @@ static int edt_ft5x06_ts_resume(struct device *dev)
+ 		gpiod_set_value_cansleep(wake_gpio, 1);
+ 	}
+ 
++	edt_ft5x06_ts_set_charger_filter(tsdata);
++
+ 	return ret;
+ }
+ 
+@@ -1480,6 +1518,7 @@ static const struct edt_i2c_chip_data edt_ft8716_data = {
+ 
+ static const struct edt_i2c_chip_data edt_ft8719_data = {
+ 	.max_support_points = 10,
++	.is_ft8719 = true,
+ };
+ 
+ static const struct i2c_device_id edt_ft5x06_ts_id[] = {
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 7a0ee930a2d9..70477cb8a053 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -868,6 +868,16 @@ config VIDEO_S5K6A3
+ 	  This is a V4L2 sensor driver for Samsung S5K6A3 raw
+ 	  camera sensor.
+ 
++config VIDEO_S5K3T1
++	tristate "Samsung S5K3T1 sensor support"
++	select V4L2_CCI_I2C
++	help
++	  This is a V4L2 sensor driver for Samsung S5K3T1 20MP raw
++	  camera sensor.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called s5k3t1.
++
+ config VIDEO_S5KJN1
+ 	tristate "Samsung S5KJN1 sensor support"
+ 	select V4L2_CCI_I2C
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 07adaa8d650e..0b8799d12adb 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -136,6 +136,7 @@ obj-$(CONFIG_VIDEO_RDACM21) += rdacm21.o
+ obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
+ obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
+ obj-$(CONFIG_VIDEO_S5K3M5) += s5k3m5.o
++obj-$(CONFIG_VIDEO_S5K3T1) += s5k3t1.o
+ obj-$(CONFIG_VIDEO_S5K5BAF) += s5k5baf.o
+ obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
+ obj-$(CONFIG_VIDEO_S5KJN1) += s5kjn1.o
+diff --git a/drivers/media/i2c/bu64748.c b/drivers/media/i2c/bu64748.c
+index 182f84af571b..149bf3c25bf0 100644
+--- a/drivers/media/i2c/bu64748.c
++++ b/drivers/media/i2c/bu64748.c
+@@ -89,18 +89,53 @@ static int __maybe_unused bu64748_runtime_resume(struct device *dev)
+ 
+ 	usleep_range(8000, 10000);
+ 
+-	return ret;
++	ret = cci_write(bu64748->regmap, BU64748_INIT_ADDR, 0x0, NULL);
++	if (ret) {
++		regulator_bulk_disable(ARRAY_SIZE(bu64748_supply_names),
++				       bu64748->supplies);
++		return ret;
++	}
++
++	usleep_range(8000, 10000);
++
++	if (bu64748->focus) {
++		ret = bu64748_set_dac(bu64748, bu64748->focus->val);
++		if (ret) {
++			regulator_bulk_disable(ARRAY_SIZE(bu64748_supply_names),
++					       bu64748->supplies);
++			return ret;
++		}
++	}
++
++	return 0;
+ }
+ 
+ static int bu64748_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct bu64748 *bu64748 =
+ 		container_of(ctrl->handler, struct bu64748, ctrls);
++	struct device *dev = bu64748->sd.dev;
++	int ret;
+ 
+-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
+-		return bu64748_set_dac(bu64748, ctrl->val);
++	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
++		return 0;
+ 
+-	return 0;
++	/*
++	 * The lens is only powered while the camera streams (the subdevice is
++	 * opened during streaming) or briefly around a control write. Resume
++	 * before touching the chip and balance the reference in all paths.
++	 */
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0) {
++		dev_err(dev, "failed to resume for focus update: %d\n", ret);
++		return ret;
++	}
++
++	ret = bu64748_set_dac(bu64748, ctrl->val);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	return ret;
+ }
+ 
+ static const struct v4l2_ctrl_ops bu64748_ctrl_ops = {
+@@ -109,7 +144,6 @@ static const struct v4l2_ctrl_ops bu64748_ctrl_ops = {
+ 
+ static int bu64748_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
+-	struct i2c_client *client = v4l2_get_subdevdata(sd);
+ 	int ret;
+ 
+ 	ret = pm_runtime_resume_and_get(sd->dev);
+@@ -209,7 +243,7 @@ static int bu64748_probe(struct i2c_client *client)
+ 	ret = cci_write(bu64748->regmap, BU64748_INIT_ADDR, 0x0, NULL);
+ 	if (ret) {
+ 		dev_err(&client->dev, "failed to set INIT: %d\n", ret);
+-		return ret;
++		goto err_disable_regulators;
+ 	}
+ 
+ 	msleep(100);
+@@ -218,7 +252,7 @@ static int bu64748_probe(struct i2c_client *client)
+ 	ret = bu64748_set_dac(bu64748, BU64748_DEFAULT_FOCUS_POS);
+ 	if (ret) {
+ 		dev_err(&client->dev, "failed to set default focus position: %d\n", ret);
+-		return ret;
++		goto err_disable_regulators;
+ 	}
+ 
+ 	/* Initialize controls */
+@@ -237,6 +271,9 @@ static int bu64748_probe(struct i2c_client *client)
+ 
+ 	bu64748->sd.entity.function = MEDIA_ENT_F_LENS;
+ 
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_set_active(dev);
+ 	pm_runtime_enable(dev);
+ 	ret = v4l2_async_register_subdev(&bu64748->sd);
+ 
+@@ -245,8 +282,7 @@ static int bu64748_probe(struct i2c_client *client)
+ 		goto err_power_off;
+ 	}
+ 
+-	pm_runtime_set_autosuspend_delay(dev, 1000);
+-	pm_runtime_use_autosuspend(dev);
++	pm_runtime_mark_last_busy(dev);
+ 	pm_runtime_idle(dev);
+ 
+ 	return 0;
+@@ -256,6 +292,9 @@ static int bu64748_probe(struct i2c_client *client)
+ 	media_entity_cleanup(&bu64748->sd.entity);
+ err_free_handler:
+ 	v4l2_ctrl_handler_free(&bu64748->ctrls);
++err_disable_regulators:
++	regulator_bulk_disable(ARRAY_SIZE(bu64748_supply_names),
++			       bu64748->supplies);
+ 
+ 	return ret;
+ }
+@@ -267,9 +306,14 @@ static void bu64748_remove(struct i2c_client *client)
+ 	struct device *dev = &client->dev;
+ 
+ 	v4l2_async_unregister_subdev(&bu64748->sd);
++	pm_runtime_disable(dev);
++	if (!pm_runtime_status_suspended(dev)) {
++		pm_runtime_set_suspended(dev);
++		regulator_bulk_disable(ARRAY_SIZE(bu64748_supply_names),
++				       bu64748->supplies);
++	}
+ 	v4l2_ctrl_handler_free(&bu64748->ctrls);
+ 	media_entity_cleanup(&bu64748->sd.entity);
+-	pm_runtime_disable(dev);
+ }
+ 
+ static const struct of_device_id bu64748_of_table[] = {
+diff --git a/drivers/media/i2c/imx363.c b/drivers/media/i2c/imx363.c
+index 7eb8efd8ef89..98398294bb17 100644
+--- a/drivers/media/i2c/imx363.c
++++ b/drivers/media/i2c/imx363.c
+@@ -53,9 +53,9 @@
+ #define IMX363_REG_R_DIGITAL_GAIN	CCI_REG16(0x0210)
+ #define IMX363_REG_B_DIGITAL_GAIN	CCI_REG16(0x0212)
+ #define IMX363_REG_GB_DIGITAL_GAIN	CCI_REG16(0x0214)
+-#define IMX363_DGTL_GAIN_MIN		0
++#define IMX363_DGTL_GAIN_MIN		256
+ #define IMX363_DGTL_GAIN_MAX		4096	/* Max = 0xFFF */
+-#define IMX363_DGTL_GAIN_DEFAULT	1024
++#define IMX363_DGTL_GAIN_DEFAULT	256	/* 0x0100 = 1.0x (8.8 fixed point) */
+ #define IMX363_DGTL_GAIN_STEP		1
+ 
+ /* HDR control */
+@@ -423,19 +423,41 @@ static const struct cci_reg_sequence mode_4032x3024_regs[] = {
+ };
+ 
+ static const struct cci_reg_sequence mode_1920_1080_regs[] = {
++	{CCI_REG8(0x0112), 0x0A},
++	{CCI_REG8(0x0113), 0x0A},
++	{CCI_REG8(0x0220), 0x00},
++	{CCI_REG8(0x0221), 0x11},
++	{CCI_REG8(0x0342), 0x22},
++	{CCI_REG8(0x0343), 0x80},
+ 	{IMX363_REG_BINNING_MODE, 1},
+-	{IMX363_REG_BINNING_TYPE_V, 0x42},
+-	// {IMX363_REG_SCALE_MODE, 1},
+-	// {IMX363_REG_SCALE_M, 64},
+-	{IMX363_REG_X_ADD_STA, 0}, // analog cropping
+-	{IMX363_REG_Y_ADD_STA, 0},
+-	{IMX363_REG_X_ADD_END, 4031},
+-	{IMX363_REG_Y_ADD_END, 3023},
+-	{IMX363_REG_X_EVN_INC, 1}, //subsampling
++	{IMX363_REG_BINNING_TYPE_V, 0x22},
++	{CCI_REG8(0x30F4), 0x02},
++	{CCI_REG8(0x30F5), 0x80},
++	{CCI_REG8(0x30F6), 0x00},
++	{CCI_REG8(0x30F7), 0xc8},
++	{CCI_REG8(0x31A0), 0x00},
++	{CCI_REG8(0x31A5), 0x00},
++	{CCI_REG8(0x31A6), 0x00},
++	{CCI_REG8(0x560F), 0xbe},
++	{CCI_REG8(0x5856), 0x08},
++	{CCI_REG8(0x58D0), 0x10},
++	{CCI_REG8(0x734A), 0x01},
++	{CCI_REG8(0x734F), 0x2b},
++	{CCI_REG8(0x7441), 0x55},
++	{CCI_REG8(0x7914), 0x03},
++	{CCI_REG8(0x7928), 0x04},
++	{CCI_REG8(0x7929), 0x04},
++	{CCI_REG8(0x793F), 0x03},
++	{CCI_REG8(0xBC7B), 0x18},
++	{IMX363_REG_X_ADD_STA, 96}, /* centered 3840x2160 -> 2x2 binned 1920x1080 */
++	{IMX363_REG_Y_ADD_STA, 432},
++	{IMX363_REG_X_ADD_END, 3935},
++	{IMX363_REG_Y_ADD_END, 2591},
++	{IMX363_REG_X_EVN_INC, 1}, /* subsampling */
+ 	{IMX363_REG_X_ODD_INC, 1},
+ 	{IMX363_REG_Y_EVN_INC, 1},
+ 	{IMX363_REG_Y_ODD_INC, 1},
+-	{IMX363_REG_DIG_CROP_X_OFFSET, 0}, // digital cropping
++	{IMX363_REG_DIG_CROP_X_OFFSET, 0},
+ 	{IMX363_REG_DIG_CROP_Y_OFFSET, 0},
+ 	{IMX363_REG_DIG_CROP_IMAGE_WIDTH, 1920},
+ 	{IMX363_REG_DIG_CROP_IMAGE_HEIGHT, 1080},
+@@ -579,10 +601,10 @@ static const struct imx363_mode supported_modes[] = {
+ 		},
+ 		.link_freq_index = IMX363_LINK_FREQ_640MBPS,
+ 		.crop = {
+-			.left = IMX363_PIXEL_ARRAY_LEFT,
+-			.top = IMX363_PIXEL_ARRAY_TOP,
+-			.width = 4032,
+-			.height = 3024,
++			.left = 96,
++			.top = 432,
++			.width = 3840,
++			.height = 2160,
+ 		},
+ 	},
+ };
+@@ -1058,6 +1080,7 @@ static int imx363_power_on(struct device *dev)
+ 	if (ret) {
+ 		dev_err(dev, "failed to enable clock\n");
+ 		regulator_bulk_disable(IMX363_NUM_SUPPLIES, imx363->supplies);
++		return ret;
+ 	}
+ 
+ 	usleep_range(1000, 1200);
+diff --git a/drivers/media/i2c/s5k3t1.c b/drivers/media/i2c/s5k3t1.c
+new file mode 100644
+index 000000000000..b5597fe7825e
+--- /dev/null
++++ b/drivers/media/i2c/s5k3t1.c
+@@ -0,0 +1,1463 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Samsung S5K3T1 20MP CMOS image sensor driver (2x2 Tetracell binned 5MP mode)
++ * Register tables: Copyright (C) 2018 XiaoMi, Inc. (GPL-2.0, s5k3t1ofilm_mipi_raw).
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <linux/units.h>
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++
++#define S5K3T1_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
++#define S5K3T1_LINK_FREQ_300MHZ		(300ULL * HZ_PER_MHZ)
++#define S5K3T1_PIXEL_RATE		(800ULL * HZ_PER_MHZ)
++#define S5K3T1_DATA_LANES		4
++
++#define S5K3T1_REG_CHIP_ID		CCI_REG16(0x0000)
++#define S5K3T1_CHIP_ID			0x3141
++
++#define S5K3T1_REG_FRAME_COUNT		CCI_REG8(0x0005)
++#define S5K3T1_REG_CTRL_MODE		CCI_REG8(0x0100)
++#define S5K3T1_MODE_STREAMING		BIT(0)
++
++#define S5K3T1_REG_ORIENTATION		CCI_REG8(0x0101)
++#define S5K3T1_VFLIP			BIT(1)
++#define S5K3T1_HFLIP			BIT(0)
++
++#define S5K3T1_REG_EXPOSURE		CCI_REG16(0x0202)
++#define S5K3T1_EXPOSURE_MIN		4
++#define S5K3T1_EXPOSURE_STEP		1
++#define S5K3T1_EXPOSURE_MARGIN		8
++
++#define S5K3T1_REG_AGAIN		CCI_REG16(0x0204)
++#define S5K3T1_AGAIN_MIN		32
++#define S5K3T1_AGAIN_MAX		512
++#define S5K3T1_AGAIN_STEP		1
++#define S5K3T1_AGAIN_DEFAULT		64
++
++#define S5K3T1_REG_VTS			CCI_REG16(0x0340)
++#define S5K3T1_VTS_MAX			0xffff
++
++#define S5K3T1_REG_TEST_PATTERN		CCI_REG16(0x0600)
++
++#define to_s5k3t1(_sd)			container_of(_sd, struct s5k3t1, sd)
++
++static const s64 s5k3t1_link_freq_menu[] = {
++	S5K3T1_LINK_FREQ_300MHZ,
++};
++
++/* Gr-first native order; flips permute Bayer phase */
++static const u32 s5k3t1_mbus_formats[] = {
++	MEDIA_BUS_FMT_SGRBG10_1X10,	MEDIA_BUS_FMT_SRGGB10_1X10,
++	MEDIA_BUS_FMT_SBGGR10_1X10,	MEDIA_BUS_FMT_SGBRG10_1X10,
++};
++
++struct s5k3t1_reg_list {
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++};
++
++struct s5k3t1_mode {
++	u32 width;
++	u32 height;
++	u32 hts;
++	u32 vts;
++	u32 exposure;
++	const struct s5k3t1_reg_list reg_list;
++};
++
++static const char * const s5k3t1_test_pattern_menu[] = {
++	"Disabled",
++	"Solid color",
++	"Color bars",
++	"Fade to grey color bars",
++	"PN9",
++};
++
++struct s5k3t1 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct gpio_desc *reset_gpio;
++	struct regulator *vdda;
++	struct regulator *vddd;
++	struct regulator *vddio;
++
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *vflip;
++	struct v4l2_ctrl *hflip;
++
++	const struct s5k3t1_mode *mode;
++};
++
++static const struct cci_reg_sequence s5k3t1_init_regs[] = {
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x5128 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0449 },
++	{ CCI_REG16(0x6f12), 0x0348 },
++	{ CCI_REG16(0x6f12), 0x044a },
++	{ CCI_REG16(0x6f12), 0x0860 },
++	{ CCI_REG16(0x6f12), 0x101a },
++	{ CCI_REG16(0x6f12), 0x8880 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xcfb8 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x5404 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x4540 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x6a00 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x70b5 },
++	{ CCI_REG16(0x6f12), 0x0546 },
++	{ CCI_REG16(0x6f12), 0x754c },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xb021 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xfff8 },
++	{ CCI_REG16(0x6f12), 0x208d },
++	{ CCI_REG16(0x6f12), 0xe18c },
++	{ CCI_REG16(0x6f12), 0x411a },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xfef8 },
++	{ CCI_REG16(0x6f12), 0x608d },
++	{ CCI_REG16(0x6f12), 0xa189 },
++	{ CCI_REG16(0x6f12), 0x411a },
++	{ CCI_REG16(0x6f12), 0x6f48 },
++	{ CCI_REG16(0x6f12), 0xa0f8 },
++	{ CCI_REG16(0x6f12), 0x1a13 },
++	{ CCI_REG16(0x6f12), 0xb0f8 },
++	{ CCI_REG16(0x6f12), 0x1a13 },
++	{ CCI_REG16(0x6f12), 0x0029 },
++	{ CCI_REG16(0x6f12), 0xfbd1 },
++	{ CCI_REG16(0x6f12), 0x70bd },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf047 },
++	{ CCI_REG16(0x6f12), 0x9046 },
++	{ CCI_REG16(0x6f12), 0x0e46 },
++	{ CCI_REG16(0x6f12), 0x0446 },
++	{ CCI_REG16(0x6f12), 0x1ee0 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xeff8 },
++	{ CCI_REG16(0x6f12), 0x8146 },
++	{ CCI_REG16(0x6f12), 0x7d03 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x05f5 },
++	{ CCI_REG16(0x6f12), 0x0055 },
++	{ CCI_REG16(0x6f12), 0xfff7 },
++	{ CCI_REG16(0x6f12), 0xd8ff },
++	{ CCI_REG16(0x6f12), 0x6349 },
++	{ CCI_REG16(0x6f12), 0x7020 },
++	{ CCI_REG16(0x6f12), 0xa1f8 },
++	{ CCI_REG16(0x6f12), 0x0e03 },
++	{ CCI_REG16(0x6f12), 0xc4f3 },
++	{ CCI_REG16(0x6f12), 0x0c01 },
++	{ CCI_REG16(0x6f12), 0xae42 },
++	{ CCI_REG16(0x6f12), 0x00d2 },
++	{ CCI_REG16(0x6f12), 0x3546 },
++	{ CCI_REG16(0x6f12), 0x2d1b },
++	{ CCI_REG16(0x6f12), 0x2b46 },
++	{ CCI_REG16(0x6f12), 0x4246 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xdef8 },
++	{ CCI_REG16(0x6f12), 0x2c44 },
++	{ CCI_REG16(0x6f12), 0xa844 },
++	{ CCI_REG16(0x6f12), 0x4946 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xddf8 },
++	{ CCI_REG16(0x6f12), 0x670b },
++	{ CCI_REG16(0x6f12), 0x01d1 },
++	{ CCI_REG16(0x6f12), 0xb442 },
++	{ CCI_REG16(0x6f12), 0xdcd3 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0xf087 },
++	{ CCI_REG16(0x6f12), 0x70b5 },
++	{ CCI_REG16(0x6f12), 0x0446 },
++	{ CCI_REG16(0x6f12), 0x5648 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x4168 },
++	{ CCI_REG16(0x6f12), 0x0d0c },
++	{ CCI_REG16(0x6f12), 0x8eb2 },
++	{ CCI_REG16(0x6f12), 0x3146 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xd1f8 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xd3f8 },
++	{ CCI_REG16(0x6f12), 0x34f8 },
++	{ CCI_REG16(0x6f12), 0x660f },
++	{ CCI_REG16(0x6f12), 0x3146 },
++	{ CCI_REG16(0x6f12), 0xa080 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0x7040 },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xc4b8 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf041 },
++	{ CCI_REG16(0x6f12), 0x0646 },
++	{ CCI_REG16(0x6f12), 0x4948 },
++	{ CCI_REG16(0x6f12), 0x0d46 },
++	{ CCI_REG16(0x6f12), 0x8268 },
++	{ CCI_REG16(0x6f12), 0x140c },
++	{ CCI_REG16(0x6f12), 0x97b2 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xb7f8 },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x3046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xbdf8 },
++	{ CCI_REG16(0x6f12), 0x434d },
++	{ CCI_REG16(0x6f12), 0x4010 },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0xe860 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xabf8 },
++	{ CCI_REG16(0x6f12), 0xe868 },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0xe860 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0xf081 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf047 },
++	{ CCI_REG16(0x6f12), 0x0446 },
++	{ CCI_REG16(0x6f12), 0x3a48 },
++	{ CCI_REG16(0x6f12), 0x9146 },
++	{ CCI_REG16(0x6f12), 0x8846 },
++	{ CCI_REG16(0x6f12), 0xc068 },
++	{ CCI_REG16(0x6f12), 0x1e46 },
++	{ CCI_REG16(0x6f12), 0x87b2 },
++	{ CCI_REG16(0x6f12), 0x050c },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x97f8 },
++	{ CCI_REG16(0x6f12), 0x3346 },
++	{ CCI_REG16(0x6f12), 0x4a46 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xa0f8 },
++	{ CCI_REG16(0x6f12), 0x0646 },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x8bf8 },
++	{ CCI_REG16(0x6f12), 0x3048 },
++	{ CCI_REG16(0x6f12), 0x90f8 },
++	{ CCI_REG16(0x6f12), 0xd100 },
++	{ CCI_REG16(0x6f12), 0x0128 },
++	{ CCI_REG16(0x6f12), 0x04d1 },
++	{ CCI_REG16(0x6f12), 0x2068 },
++	{ CCI_REG16(0x6f12), 0xc107 },
++	{ CCI_REG16(0x6f12), 0x01d0 },
++	{ CCI_REG16(0x6f12), 0x401c },
++	{ CCI_REG16(0x6f12), 0x2060 },
++	{ CCI_REG16(0x6f12), 0x2c48 },
++	{ CCI_REG16(0x6f12), 0x6188 },
++	{ CCI_REG16(0x6f12), 0xa0f8 },
++	{ CCI_REG16(0x6f12), 0x4013 },
++	{ CCI_REG16(0x6f12), 0x2168 },
++	{ CCI_REG16(0x6f12), 0x090c },
++	{ CCI_REG16(0x6f12), 0xa0f8 },
++	{ CCI_REG16(0x6f12), 0x4213 },
++	{ CCI_REG16(0x6f12), 0x3046 },
++	{ CCI_REG16(0x6f12), 0x98e7 },
++	{ CCI_REG16(0x6f12), 0x70b5 },
++	{ CCI_REG16(0x6f12), 0x2848 },
++	{ CCI_REG16(0x6f12), 0x0088 },
++	{ CCI_REG16(0x6f12), 0x40b1 },
++	{ CCI_REG16(0x6f12), 0x2449 },
++	{ CCI_REG16(0x6f12), 0x096e },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x4ff4 },
++	{ CCI_REG16(0x6f12), 0x7a71 },
++	{ CCI_REG16(0x6f12), 0xb0fb },
++	{ CCI_REG16(0x6f12), 0xf1f0 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x7ef8 },
++	{ CCI_REG16(0x6f12), 0x1e48 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x0169 },
++	{ CCI_REG16(0x6f12), 0x0c0c },
++	{ CCI_REG16(0x6f12), 0x8db2 },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x61f8 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x78f8 },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0x7040 },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x58b8 },
++	{ CCI_REG16(0x6f12), 0x10b5 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x6311 },
++	{ CCI_REG16(0x6f12), 0x1848 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x6ff8 },
++	{ CCI_REG16(0x6f12), 0x114c },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x1d11 },
++	{ CCI_REG16(0x6f12), 0x2060 },
++	{ CCI_REG16(0x6f12), 0x1548 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x67f8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0xf901 },
++	{ CCI_REG16(0x6f12), 0x6060 },
++	{ CCI_REG16(0x6f12), 0x1248 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x60f8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0xcd01 },
++	{ CCI_REG16(0x6f12), 0xa060 },
++	{ CCI_REG16(0x6f12), 0x1048 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x59f8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x7b01 },
++	{ CCI_REG16(0x6f12), 0xe060 },
++	{ CCI_REG16(0x6f12), 0x0d48 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x52f8 },
++	{ CCI_REG16(0x6f12), 0x2061 },
++	{ CCI_REG16(0x6f12), 0x10bd },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x4f80 },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x8000 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x53f0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x42b0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x4580 },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0xc000 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x6a00 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0xf66f },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x8f23 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x72f5 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0xdb2d },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x6de3 },
++	{ CCI_REG16(0x6f12), 0x4ff2 },
++	{ CCI_REG16(0x6f12), 0x992c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4ff2 },
++	{ CCI_REG16(0x6f12), 0x2d3c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4ff2 },
++	{ CCI_REG16(0x6f12), 0x1b2c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4ff2 },
++	{ CCI_REG16(0x6f12), 0x554c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4ff2 },
++	{ CCI_REG16(0x6f12), 0x8f2c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x40f6 },
++	{ CCI_REG16(0x6f12), 0xe71c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x48f6 },
++	{ CCI_REG16(0x6f12), 0x237c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x47f2 },
++	{ CCI_REG16(0x6f12), 0xf52c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4df6 },
++	{ CCI_REG16(0x6f12), 0x2d3c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4cf6 },
++	{ CCI_REG16(0x6f12), 0x114c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x46f6 },
++	{ CCI_REG16(0x6f12), 0xe35c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x43f6 },
++	{ CCI_REG16(0x6f12), 0x756c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x010c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x5122 },
++	{ CCI_REG16(0x6f12), 0x0002 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x602a), 0x5112 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x6a00 },
++	{ CCI_REG16(0x6f12), 0x0f00 },
++	{ CCI_REG16(0x602a), 0x1d66 },
++	{ CCI_REG16(0x6f12), 0xad10 },
++	{ CCI_REG16(0x602a), 0x1d60 },
++	{ CCI_REG16(0x6f12), 0x006f },
++	{ CCI_REG16(0x602a), 0x1d2e },
++	{ CCI_REG16(0x6f12), 0x1310 },
++	{ CCI_REG16(0x602a), 0x1d32 },
++	{ CCI_REG16(0x6f12), 0x0605 },
++	{ CCI_REG16(0x602a), 0x1d36 },
++	{ CCI_REG16(0x6f12), 0x0305 },
++	{ CCI_REG16(0x602a), 0x1d3a },
++	{ CCI_REG16(0x6f12), 0x0305 },
++	{ CCI_REG16(0x602a), 0x1d52 },
++	{ CCI_REG16(0x6f12), 0x6819 },
++	{ CCI_REG16(0x602a), 0x1d56 },
++	{ CCI_REG16(0x6f12), 0x01ff },
++	{ CCI_REG16(0xf262), 0x0001 },
++	{ CCI_REG16(0xf404), 0x0fff },
++	{ CCI_REG16(0xf42a), 0x0080 },
++	{ CCI_REG16(0xf430), 0x84a1 },
++	{ CCI_REG16(0xf432), 0x7542 },
++	{ CCI_REG16(0xf464), 0x000e },
++	{ CCI_REG16(0xf466), 0x000e },
++	{ CCI_REG16(0xf468), 0x0018 },
++	{ CCI_REG16(0xf46a), 0x0010 },
++	{ CCI_REG16(0xf474), 0x0014 },
++	{ CCI_REG16(0xf476), 0x000a },
++	{ CCI_REG16(0xf478), 0x0000 },
++	{ CCI_REG16(0xf484), 0x0000 },
++	{ CCI_REG16(0xf4b6), 0x003c },
++	{ CCI_REG16(0xf4b8), 0x0044 },
++	{ CCI_REG16(0xf4be), 0x0fac },
++	{ CCI_REG16(0xf4c0), 0x0fbc },
++	{ CCI_REG16(0xf4c2), 0x0fad },
++	{ CCI_REG16(0xf4c4), 0x0fbd },
++	{ CCI_REG16(0xf4c6), 0x0fb4 },
++	{ CCI_REG16(0xf4c8), 0x0fc4 },
++	{ CCI_REG16(0xf4ca), 0x0fb5 },
++	{ CCI_REG16(0xf4cc), 0x0fc5 },
++	{ CCI_REG16(0xf48e), 0x0200 },
++	{ CCI_REG16(0xf42e), 0x0000 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x106e },
++	{ CCI_REG16(0x6f12), 0x0004 },
++	{ CCI_REG16(0x602a), 0x1086 },
++	{ CCI_REG16(0x6f12), 0x0005 },
++	{ CCI_REG16(0x602a), 0x10e6 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x602a), 0x10ee },
++	{ CCI_REG16(0x6f12), 0x000a },
++	{ CCI_REG16(0x602a), 0x10f6 },
++	{ CCI_REG16(0x6f12), 0x0006 },
++	{ CCI_REG16(0x602a), 0x110e },
++	{ CCI_REG16(0x6f12), 0x0014 },
++	{ CCI_REG16(0x602a), 0x113e },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x126e },
++	{ CCI_REG16(0x6f12), 0x0011 },
++	{ CCI_REG16(0x602a), 0x1276 },
++	{ CCI_REG16(0x6f12), 0x0032 },
++	{ CCI_REG16(0x602a), 0x13d6 },
++	{ CCI_REG16(0x6f12), 0x0017 },
++	{ CCI_REG16(0x602a), 0x15ee },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x1068 },
++	{ CCI_REG16(0x6f12), 0x0009 },
++	{ CCI_REG16(0x602a), 0x1070 },
++	{ CCI_REG16(0x6f12), 0x000f },
++	{ CCI_REG16(0x602a), 0x1080 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x602a), 0x1088 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x602a), 0x1090 },
++	{ CCI_REG16(0x6f12), 0x0014 },
++	{ CCI_REG16(0x602a), 0x10e8 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x602a), 0x10f0 },
++	{ CCI_REG16(0x6f12), 0x000a },
++	{ CCI_REG16(0x602a), 0x10f8 },
++	{ CCI_REG16(0x6f12), 0x0014 },
++	{ CCI_REG16(0x602a), 0x1108 },
++	{ CCI_REG16(0x6f12), 0x0129 },
++	{ CCI_REG16(0x602a), 0x1110 },
++	{ CCI_REG16(0x6f12), 0x0014 },
++	{ CCI_REG16(0x602a), 0x1140 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x1148 },
++	{ CCI_REG16(0x6f12), 0x0009 },
++	{ CCI_REG16(0x602a), 0x1150 },
++	{ CCI_REG16(0x6f12), 0x000f },
++	{ CCI_REG16(0x602a), 0x1160 },
++	{ CCI_REG16(0x6f12), 0x001e },
++	{ CCI_REG16(0x602a), 0x1268 },
++	{ CCI_REG16(0x6f12), 0x0007 },
++	{ CCI_REG16(0x602a), 0x1270 },
++	{ CCI_REG16(0x6f12), 0x0011 },
++	{ CCI_REG16(0x602a), 0x1278 },
++	{ CCI_REG16(0x6f12), 0x0032 },
++	{ CCI_REG16(0x602a), 0x13d0 },
++	{ CCI_REG16(0x6f12), 0x0014 },
++	{ CCI_REG16(0x602a), 0x13d8 },
++	{ CCI_REG16(0x6f12), 0x008c },
++	{ CCI_REG16(0x602a), 0x13e0 },
++	{ CCI_REG16(0x6f12), 0x008c },
++	{ CCI_REG16(0x602a), 0x1d08 },
++	{ CCI_REG16(0x6f12), 0x0330 },
++	{ CCI_REG16(0x021e), 0x0000 },
++	{ CCI_REG16(0x0202), 0x0200 },
++	{ CCI_REG16(0x0226), 0x0400 },
++	{ CCI_REG16(0x0704), 0x0000 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x0fec },
++	{ CCI_REG16(0x6f12), 0x2020 },
++	{ CCI_REG16(0x602a), 0x1000 },
++	{ CCI_REG16(0x6f12), 0x14b0 },
++	{ CCI_REG16(0x6f12), 0x0058 },
++	{ CCI_REG16(0x6f12), 0x1008 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x602a), 0x100e },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x0fe6 },
++	{ CCI_REG16(0x6f12), 0x0006 },
++	{ CCI_REG16(0x602a), 0x0fe4 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x602a), 0x0fe2 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x602a), 0x0ff8 },
++	{ CCI_REG16(0x6f12), 0x0fe0 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x602a), 0x0ffe },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x602a), 0x0fce },
++	{ CCI_REG16(0x6f12), 0x0004 },
++	{ CCI_REG16(0x602a), 0x2f88 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x2e6c },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x2f90 },
++	{ CCI_REG16(0x6f12), 0x2001 },
++	{ CCI_REG16(0x602a), 0x2f8c },
++	{ CCI_REG16(0x6f12), 0x8010 },
++	{ CCI_REG16(0x602a), 0x2070 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x2c02 },
++	{ CCI_REG16(0x6f12), 0x1010 },
++	{ CCI_REG16(0x6f12), 0x1010 },
++	{ CCI_REG16(0x602a), 0x2b0c },
++	{ CCI_REG16(0x6f12), 0x0030 },
++	{ CCI_REG16(0x6f12), 0x0081 },
++	{ CCI_REG16(0x602a), 0x2b78 },
++	{ CCI_REG16(0x6f12), 0x02c0 },
++	{ CCI_REG16(0x6f12), 0xc0c0 },
++	{ CCI_REG16(0x602a), 0x2b4a },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x2bfc },
++	{ CCI_REG16(0x6f12), 0x0d00 },
++	{ CCI_REG16(0x0bc0), 0x0040 },
++	{ CCI_REG16(0x0bce), 0x0040 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x00ae },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x602a), 0x005c },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x0b06), 0x0100 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x00b4 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x03ff },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x03ff },
++	{ CCI_REG16(0x602a), 0x0060 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x05b4 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x602a), 0x4226 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x00e0 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x0108 },
++	{ CCI_REG16(0x6f12), 0x1000 },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x8000 },
++	{ CCI_REG16(0x6f12), 0xc000 },
++	{ CCI_REG16(0x6f12), 0xffff },
++	{ CCI_REG16(0x602a), 0x036a },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x0398 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x03c6 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x03f4 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x0422 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x0fe8), 0x0b41 },
++	{ CCI_REG16(0x3036), 0x0000 },
++	{ CCI_REG16(0x0d00), 0x0001 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x3000 },
++	{ CCI_REG16(0x6f12), 0x0101 },
++	{ CCI_REG16(0x602a), 0x39c4 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x602a), 0x0fda },
++	{ CCI_REG16(0x6f12), 0x0006 },
++	{ CCI_REG16(0x3070), 0x0300 },
++	{ CCI_REG16(0x306e), 0x0004 },
++	{ CCI_REG16(0xb134), 0x0080 },
++	{ CCI_REG16(0xb13c), 0x0cd0 },
++	{ CCI_REG16(0x6592), 0x0010 },
++	{ CCI_REG16(0x3026), 0x0001 },
++	{ CCI_REG16(0x602a), 0x2bee },
++	{ CCI_REG16(0x6f12), 0x143c },
++	{ CCI_REG16(0x602a), 0x2bf2 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++};
++
++static const struct cci_reg_sequence s5k3t1_2592x1940_30fps_regs[] = {
++	{ CCI_REG16(0x6028), 0x4000 },
++	{ CCI_REG16(0x0136), 0x1800 },
++	{ CCI_REG16(0x013e), 0x0000 },
++	{ CCI_REG16(0x0304), 0x0003 },
++	{ CCI_REG16(0x0306), 0x00af },
++	{ CCI_REG16(0x0302), 0x0001 },
++	{ CCI_REG16(0x0300), 0x0007 },
++	{ CCI_REG16(0x030e), 0x0004 },
++	{ CCI_REG16(0x0310), 0x0190 },
++	{ CCI_REG16(0x030c), 0x0000 },
++	{ CCI_REG16(0x0312), 0x0002 },
++	{ CCI_REG16(0x3004), 0x0005 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x1d50 },
++	{ CCI_REG16(0x6f12), 0x0096 },
++	{ CCI_REG16(0x0344), 0x0000 },
++	{ CCI_REG16(0x0346), 0x0000 },
++	{ CCI_REG16(0x0348), 0x143f },
++	{ CCI_REG16(0x034a), 0x0f27 },
++	{ CCI_REG16(0x034c), 0x0a20 },
++	{ CCI_REG16(0x034e), 0x0794 },
++	{ CCI_REG16(0x0350), 0x0000 },
++	{ CCI_REG16(0x0352), 0x0000 },
++	{ CCI_REG16(0x0342), 0x2400 },
++	{ CCI_REG16(0x0340), 0x0b40 },
++	{ CCI_REG16(0x0702), 0x0000 },
++	{ CCI_REG16(0x0900), 0x0111 },
++	{ CCI_REG16(0x0380), 0x0002 },
++	{ CCI_REG16(0x0382), 0x0002 },
++	{ CCI_REG16(0x0384), 0x0002 },
++	{ CCI_REG16(0x0386), 0x0002 },
++	{ CCI_REG16(0x0bc6), 0x0000 },
++	{ CCI_REG16(0x0400), 0x1010 },
++	{ CCI_REG16(0x0402), 0x1010 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x1056 },
++	{ CCI_REG16(0x6f12), 0x0300 },
++	{ CCI_REG16(0x602a), 0x0fc0 },
++	{ CCI_REG16(0x6f12), 0x0004 },
++	{ CCI_REG16(0x6f12), 0x0a58 },
++	{ CCI_REG16(0x6f12), 0x0804 },
++	{ CCI_REG16(0x6f12), 0x1440 },
++	{ CCI_REG16(0x6f12), 0x0f28 },
++	{ CCI_REG16(0x602a), 0x2bfc },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x6f12), 0x1000 },
++	{ CCI_REG16(0x6f12), 0x1010 },
++	{ CCI_REG16(0x3030), 0x0000 },
++	{ CCI_REG16(0x3034), 0x0000 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x0fa0 },
++	{ CCI_REG16(0x6f12), 0xffff },
++	{ CCI_REG16(0x303c), 0x0000 },
++	{ CCI_REG16(0x0114), 0x0300 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x5110 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x5116 },
++	{ CCI_REG16(0x6f12), 0x0048 },
++	{ CCI_REG16(0x6f12), 0x0048 },
++	{ CCI_REG16(0x6f12), 0x0048 },
++	{ CCI_REG16(0x602a), 0x1d16 },
++	{ CCI_REG16(0x6f12), 0x0101 },
++	{ CCI_REG16(0x602a), 0x1d10 },
++	{ CCI_REG16(0x6f12), 0x0101 },
++	{ CCI_REG16(0x602a), 0x1d54 },
++	{ CCI_REG16(0x6f12), 0x00bf },
++	{ CCI_REG16(0x602a), 0x3900 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x602a), 0x3904 },
++	{ CCI_REG16(0x6f12), 0x005f },
++	{ CCI_REG16(0x602a), 0x390a },
++	{ CCI_REG16(0x6f12), 0x005f },
++	{ CCI_REG16(0x602a), 0x3910 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0xf42e },
++	{ CCI_REG16(0x6218), 0x7150 },
++	{ CCI_REG16(0xf482), 0x01a4 },
++};
++
++static const struct s5k3t1_mode s5k3t1_supported_modes[] = {
++	{
++		.width = 2592,
++		.height = 1940,
++		.hts = 9216,
++		.vts = 2880,
++		.exposure = 1000,
++		.reg_list = {
++			.regs = s5k3t1_2592x1940_30fps_regs,
++			.num_regs = ARRAY_SIZE(s5k3t1_2592x1940_30fps_regs),
++		},
++	},
++};
++
++static int s5k3t1_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct s5k3t1 *s5k3t1 =
++		container_of(ctrl->handler, struct s5k3t1, ctrl_handler);
++	const struct s5k3t1_mode *mode = s5k3t1->mode;
++	s64 exposure_max;
++	int ret = 0;
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		exposure_max = mode->height + ctrl->val - S5K3T1_EXPOSURE_MARGIN;
++		__v4l2_ctrl_modify_range(s5k3t1->exposure, S5K3T1_EXPOSURE_MIN,
++					 exposure_max, S5K3T1_EXPOSURE_STEP,
++					 min_t(s64, s5k3t1->exposure->val, exposure_max));
++	}
++
++	if (!pm_runtime_get_if_in_use(s5k3t1->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = cci_write(s5k3t1->regmap, S5K3T1_REG_AGAIN, ctrl->val, NULL);
++		break;
++	case V4L2_CID_EXPOSURE:
++		ret = cci_write(s5k3t1->regmap, S5K3T1_REG_EXPOSURE, ctrl->val, NULL);
++		break;
++	case V4L2_CID_VBLANK:
++		ret = cci_write(s5k3t1->regmap, S5K3T1_REG_VTS,
++				ctrl->val + mode->height, NULL);
++		break;
++	case V4L2_CID_VFLIP:
++	case V4L2_CID_HFLIP:
++		ret = cci_write(s5k3t1->regmap, S5K3T1_REG_ORIENTATION,
++				(s5k3t1->vflip->val ? S5K3T1_VFLIP : 0) |
++				(s5k3t1->hflip->val ? S5K3T1_HFLIP : 0), NULL);
++		break;
++	case V4L2_CID_TEST_PATTERN:
++		ret = cci_write(s5k3t1->regmap, S5K3T1_REG_TEST_PATTERN,
++				ctrl->val, NULL);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(s5k3t1->dev);
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops s5k3t1_ctrl_ops = {
++	.s_ctrl = s5k3t1_set_ctrl,
++};
++
++static int s5k3t1_init_controls(struct s5k3t1 *s5k3t1)
++{
++	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k3t1->ctrl_handler;
++	const struct s5k3t1_mode *mode = s5k3t1->mode;
++	s64 hblank, vblank, exposure_max;
++	struct v4l2_fwnode_device_properties props;
++	int ret;
++
++	v4l2_ctrl_handler_init(ctrl_hdlr, 11);
++
++	s5k3t1->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5k3t1_ctrl_ops,
++						   V4L2_CID_LINK_FREQ,
++						   ARRAY_SIZE(s5k3t1_link_freq_menu) - 1,
++						   0, s5k3t1_link_freq_menu);
++	if (s5k3t1->link_freq)
++		s5k3t1->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	s5k3t1->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					       V4L2_CID_PIXEL_RATE,
++					       0, S5K3T1_PIXEL_RATE, 1,
++					       S5K3T1_PIXEL_RATE);
++
++	hblank = mode->hts - mode->width;
++	s5k3t1->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					   V4L2_CID_HBLANK, hblank,
++					   hblank, 1, hblank);
++	if (s5k3t1->hblank)
++		s5k3t1->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	vblank = mode->vts - mode->height;
++	s5k3t1->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					   V4L2_CID_VBLANK, vblank,
++					   S5K3T1_VTS_MAX - mode->height, 1,
++					   vblank);
++
++	v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  S5K3T1_AGAIN_MIN, S5K3T1_AGAIN_MAX,
++			  S5K3T1_AGAIN_STEP, S5K3T1_AGAIN_DEFAULT);
++
++	exposure_max = mode->vts - S5K3T1_EXPOSURE_MARGIN;
++	s5k3t1->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					     V4L2_CID_EXPOSURE,
++					     S5K3T1_EXPOSURE_MIN,
++					     exposure_max,
++					     S5K3T1_EXPOSURE_STEP,
++					     mode->exposure);
++
++	v4l2_ctrl_new_std_menu_items(ctrl_hdlr, &s5k3t1_ctrl_ops,
++				     V4L2_CID_TEST_PATTERN,
++				     ARRAY_SIZE(s5k3t1_test_pattern_menu) - 1,
++				     0, 0, s5k3t1_test_pattern_menu);
++
++	s5k3t1->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					  V4L2_CID_HFLIP, 0, 1, 1, 0);
++	if (s5k3t1->hflip)
++		s5k3t1->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	s5k3t1->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					  V4L2_CID_VFLIP, 0, 1, 1, 0);
++	if (s5k3t1->vflip)
++		s5k3t1->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	ret = v4l2_fwnode_device_parse(s5k3t1->dev, &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &s5k3t1_ctrl_ops,
++					      &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	if (ctrl_hdlr->error) {
++		ret = ctrl_hdlr->error;
++		goto error_free_hdlr;
++	}
++
++	s5k3t1->sd.ctrl_handler = ctrl_hdlr;
++	return 0;
++
++error_free_hdlr:
++	v4l2_ctrl_handler_free(ctrl_hdlr);
++	return ret;
++}
++
++static int s5k3t1_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++	const struct s5k3t1_reg_list *reg_list = &s5k3t1->mode->reg_list;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(s5k3t1->dev);
++	if (ret)
++		return ret;
++
++	/* Samsung S5K3T1 reset + global init preamble */
++	cci_write(s5k3t1->regmap, CCI_REG16(0x6028), 0x4000, &ret);
++	cci_write(s5k3t1->regmap, CCI_REG16(0x0000), 0x0005, &ret);
++	cci_write(s5k3t1->regmap, CCI_REG16(0x0000), S5K3T1_CHIP_ID, &ret);
++	cci_write(s5k3t1->regmap, CCI_REG16(0x6010), 0x0001, &ret);
++	if (ret)
++		goto error;
++
++	usleep_range(3 * USEC_PER_MSEC, 4 * USEC_PER_MSEC);
++
++	cci_write(s5k3t1->regmap, CCI_REG16(0x6214), 0x7971, &ret);
++	cci_write(s5k3t1->regmap, CCI_REG16(0x6218), 0x7150, &ret);
++	cci_write(s5k3t1->regmap, CCI_REG16(0x0a02), 0x007c, &ret);
++
++	cci_multi_reg_write(s5k3t1->regmap, s5k3t1_init_regs,
++			    ARRAY_SIZE(s5k3t1_init_regs), &ret);
++	cci_multi_reg_write(s5k3t1->regmap, reg_list->regs,
++			    reg_list->num_regs, &ret);
++	if (ret)
++		goto error;
++
++	ret = __v4l2_ctrl_handler_setup(s5k3t1->sd.ctrl_handler);
++	if (ret)
++		goto error;
++
++	usleep_range(5 * USEC_PER_MSEC, 6 * USEC_PER_MSEC);
++
++	cci_write(s5k3t1->regmap, S5K3T1_REG_CTRL_MODE,
++		  S5K3T1_MODE_STREAMING, &ret);
++	if (ret)
++		goto error;
++
++	usleep_range(5 * USEC_PER_MSEC, 6 * USEC_PER_MSEC);
++	return 0;
++
++error:
++	dev_err(s5k3t1->dev, "failed to start streaming: %d\n", ret);
++	pm_runtime_put_autosuspend(s5k3t1->dev);
++	return ret;
++}
++
++static int s5k3t1_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++	u64 frame_cnt = 0;
++	int i, ret;
++
++	ret = cci_write(s5k3t1->regmap, S5K3T1_REG_CTRL_MODE, 0x0, NULL);
++	if (ret)
++		dev_err(s5k3t1->dev, "failed to stop streaming: %d\n", ret);
++
++	usleep_range(5 * USEC_PER_MSEC, 6 * USEC_PER_MSEC);
++	for (i = 0; i < 40; i++) {
++		if (cci_read(s5k3t1->regmap, S5K3T1_REG_FRAME_COUNT, &frame_cnt, NULL))
++			break;
++		if (frame_cnt == 0xff)
++			break;
++		usleep_range(1000, 1500);
++	}
++
++	pm_runtime_put_autosuspend(s5k3t1->dev);
++	return ret;
++}
++
++static u32 s5k3t1_get_format_code(struct s5k3t1 *s5k3t1)
++{
++	unsigned int i;
++
++	i = (s5k3t1->vflip->val ? 2 : 0) | (s5k3t1->hflip->val ? 1 : 0);
++	return s5k3t1_mbus_formats[i];
++}
++
++static void s5k3t1_update_pad_format(struct s5k3t1 *s5k3t1,
++				     const struct s5k3t1_mode *mode,
++				     struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->code = s5k3t1_get_format_code(s5k3t1);
++	fmt->width = mode->width;
++	fmt->height = mode->height;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int s5k3t1_set_pad_format(struct v4l2_subdev *sd,
++				 const struct v4l2_subdev_client_info *ci,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_format *fmt)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++	s64 hblank, vblank, exposure_max;
++	const struct s5k3t1_mode *mode;
++
++	mode = v4l2_find_nearest_size(s5k3t1_supported_modes,
++				      ARRAY_SIZE(s5k3t1_supported_modes),
++				      width, height,
++				      fmt->format.width, fmt->format.height);
++
++	s5k3t1_update_pad_format(s5k3t1, mode, &fmt->format);
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5k3t1->mode == mode)
++		goto set_format;
++
++	hblank = mode->hts - mode->width;
++	__v4l2_ctrl_modify_range(s5k3t1->hblank, hblank, hblank, 1, hblank);
++
++	vblank = mode->vts - mode->height;
++	__v4l2_ctrl_modify_range(s5k3t1->vblank, vblank,
++				 S5K3T1_VTS_MAX - mode->height, 1, vblank);
++	__v4l2_ctrl_s_ctrl(s5k3t1->vblank, vblank);
++
++	exposure_max = mode->vts - S5K3T1_EXPOSURE_MARGIN;
++	__v4l2_ctrl_modify_range(s5k3t1->exposure, S5K3T1_EXPOSURE_MIN,
++				 exposure_max, S5K3T1_EXPOSURE_STEP,
++				 mode->exposure);
++	__v4l2_ctrl_s_ctrl(s5k3t1->exposure, mode->exposure);
++
++	if (s5k3t1->sd.ctrl_handler->error)
++		return s5k3t1->sd.ctrl_handler->error;
++
++	s5k3t1->mode = mode;
++
++set_format:
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	return 0;
++}
++
++static int s5k3t1_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++
++	if (code->index > 0)
++		return -EINVAL;
++
++	code->code = s5k3t1_get_format_code(s5k3t1);
++	return 0;
++}
++
++static int s5k3t1_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *sd_state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++
++	if (fse->index >= ARRAY_SIZE(s5k3t1_supported_modes))
++		return -EINVAL;
++
++	if (fse->code != s5k3t1_get_format_code(s5k3t1))
++		return -EINVAL;
++
++	fse->min_width = s5k3t1_supported_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = s5k3t1_supported_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++	return 0;
++}
++
++static int s5k3t1_get_selection(struct v4l2_subdev *sd,
++				const struct v4l2_subdev_client_info *ci,
++				struct v4l2_subdev_state *sd_state,
++				struct v4l2_subdev_selection *sel)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = s5k3t1->mode->width;
++		sel->r.height = s5k3t1->mode->height;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int s5k3t1_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.pad = 0,
++		.format = {
++			.width = s5k3t1->mode->width,
++			.height = s5k3t1->mode->height,
++		},
++	};
++
++	s5k3t1_set_pad_format(sd, NULL, state, &fmt);
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops s5k3t1_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops s5k3t1_pad_ops = {
++	.set_fmt = s5k3t1_set_pad_format,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.get_selection = s5k3t1_get_selection,
++	.enum_mbus_code = s5k3t1_enum_mbus_code,
++	.enum_frame_size = s5k3t1_enum_frame_size,
++	.enable_streams = s5k3t1_enable_streams,
++	.disable_streams = s5k3t1_disable_streams,
++};
++
++static const struct v4l2_subdev_ops s5k3t1_subdev_ops = {
++	.video = &s5k3t1_video_ops,
++	.pad = &s5k3t1_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops s5k3t1_internal_ops = {
++	.init_state = s5k3t1_init_state,
++};
++
++static const struct media_entity_operations s5k3t1_subdev_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++static int s5k3t1_identify_sensor(struct s5k3t1 *s5k3t1)
++{
++	u64 val;
++	int ret;
++
++	ret = cci_read(s5k3t1->regmap, S5K3T1_REG_CHIP_ID, &val, NULL);
++	if (ret) {
++		dev_err(s5k3t1->dev, "failed to read chip id: %d\n", ret);
++		return ret;
++	}
++
++	if (val != S5K3T1_CHIP_ID) {
++		dev_err(s5k3t1->dev, "chip id mismatch: 0x%x != 0x%llx\n",
++			S5K3T1_CHIP_ID, val);
++		return -ENODEV;
++	}
++
++	dev_info(s5k3t1->dev, "detected Samsung S5K3T1 (chip id 0x%llx)\n", val);
++	return 0;
++}
++
++static int s5k3t1_check_hwcfg(struct s5k3t1 *s5k3t1)
++{
++	struct fwnode_handle *fwnode = dev_fwnode(s5k3t1->dev), *ep;
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus = {
++			.mipi_csi2 = {
++				.num_data_lanes = S5K3T1_DATA_LANES,
++			},
++		},
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	unsigned long freq_bitmap;
++	int ret;
++
++	if (!fwnode)
++		return -ENODEV;
++
++	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
++	if (!ep)
++		return -EINVAL;
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return ret;
++
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != S5K3T1_DATA_LANES) {
++		dev_err(s5k3t1->dev, "Invalid number of data lanes: %u\n",
++			bus_cfg.bus.mipi_csi2.num_data_lanes);
++		ret = -EINVAL;
++		goto endpoint_free;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(s5k3t1->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       s5k3t1_link_freq_menu,
++				       ARRAY_SIZE(s5k3t1_link_freq_menu),
++				       &freq_bitmap);
++
++endpoint_free:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++	return ret;
++}
++
++static int s5k3t1_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++	int ret;
++
++	gpiod_set_value_cansleep(s5k3t1->reset_gpio, 1);
++
++	if (s5k3t1->vddd) {
++		ret = regulator_enable(s5k3t1->vddd);
++		if (ret)
++			return ret;
++		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
++	}
++
++	if (s5k3t1->vdda) {
++		ret = regulator_enable(s5k3t1->vdda);
++		if (ret)
++			goto disable_vddd;
++	}
++
++	if (s5k3t1->vddio) {
++		ret = regulator_enable(s5k3t1->vddio);
++		if (ret)
++			goto disable_vdda;
++	}
++
++	ret = clk_prepare_enable(s5k3t1->mclk);
++	if (ret)
++		goto disable_vddio;
++
++	usleep_range(2 * USEC_PER_MSEC, 3 * USEC_PER_MSEC);
++	gpiod_set_value_cansleep(s5k3t1->reset_gpio, 0);
++	usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
++
++	return 0;
++
++disable_vddio:
++	if (s5k3t1->vddio)
++		regulator_disable(s5k3t1->vddio);
++disable_vdda:
++	if (s5k3t1->vdda)
++		regulator_disable(s5k3t1->vdda);
++disable_vddd:
++	if (s5k3t1->vddd)
++		regulator_disable(s5k3t1->vddd);
++	return ret;
++}
++
++static int s5k3t1_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++
++	gpiod_set_value_cansleep(s5k3t1->reset_gpio, 1);
++	clk_disable_unprepare(s5k3t1->mclk);
++
++	if (s5k3t1->vddio)
++		regulator_disable(s5k3t1->vddio);
++	if (s5k3t1->vdda)
++		regulator_disable(s5k3t1->vdda);
++	if (s5k3t1->vddd)
++		regulator_disable(s5k3t1->vddd);
++
++	return 0;
++}
++
++static int s5k3t1_probe(struct i2c_client *client)
++{
++	struct s5k3t1 *s5k3t1;
++	int ret;
++
++	s5k3t1 = devm_kzalloc(&client->dev, sizeof(*s5k3t1), GFP_KERNEL);
++	if (!s5k3t1)
++		return -ENOMEM;
++
++	s5k3t1->dev = &client->dev;
++	v4l2_i2c_subdev_init(&s5k3t1->sd, client, &s5k3t1_subdev_ops);
++
++	s5k3t1->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(s5k3t1->regmap))
++		return dev_err_probe(s5k3t1->dev, PTR_ERR(s5k3t1->regmap),
++				     "failed to init CCI\n");
++
++	s5k3t1->mclk = devm_v4l2_sensor_clk_get(s5k3t1->dev, NULL);
++	if (IS_ERR(s5k3t1->mclk))
++		return dev_err_probe(s5k3t1->dev, PTR_ERR(s5k3t1->mclk),
++				     "failed to get MCLK clock\n");
++
++	ret = clk_set_rate(s5k3t1->mclk, S5K3T1_MCLK_FREQ_24MHZ);
++	if (ret)
++		return dev_err_probe(s5k3t1->dev, ret,
++				     "failed to set MCLK rate to 24 MHz\n");
++
++	ret = s5k3t1_check_hwcfg(s5k3t1);
++	if (ret)
++		return dev_err_probe(s5k3t1->dev, ret,
++				     "failed to check HW configuration\n");
++
++	s5k3t1->reset_gpio = devm_gpiod_get_optional(s5k3t1->dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(s5k3t1->reset_gpio))
++		return dev_err_probe(s5k3t1->dev, PTR_ERR(s5k3t1->reset_gpio),
++				     "cannot get reset GPIO\n");
++
++	s5k3t1->vdda = devm_regulator_get_optional(s5k3t1->dev, "vdda");
++	if (IS_ERR(s5k3t1->vdda)) {
++		ret = PTR_ERR(s5k3t1->vdda);
++		if (ret != -ENODEV)
++			return dev_err_probe(s5k3t1->dev, ret,
++					     "failed to get vdda regulator\n");
++		s5k3t1->vdda = NULL;
++	}
++
++	s5k3t1->vddd = devm_regulator_get_optional(s5k3t1->dev, "vddd");
++	if (IS_ERR(s5k3t1->vddd)) {
++		ret = PTR_ERR(s5k3t1->vddd);
++		if (ret != -ENODEV)
++			return dev_err_probe(s5k3t1->dev, ret,
++					     "failed to get vddd regulator\n");
++		s5k3t1->vddd = NULL;
++	}
++
++	s5k3t1->vddio = devm_regulator_get_optional(s5k3t1->dev, "vddio");
++	if (IS_ERR(s5k3t1->vddio)) {
++		ret = PTR_ERR(s5k3t1->vddio);
++		if (ret != -ENODEV)
++			return dev_err_probe(s5k3t1->dev, ret,
++					     "failed to get vddio regulator\n");
++		s5k3t1->vddio = NULL;
++	}
++
++	ret = s5k3t1_power_on(s5k3t1->dev);
++	if (ret)
++		return ret;
++
++	ret = s5k3t1_identify_sensor(s5k3t1);
++	if (ret) {
++		dev_err_probe(s5k3t1->dev, ret, "failed to find sensor\n");
++		goto power_off;
++	}
++
++	s5k3t1->mode = &s5k3t1_supported_modes[0];
++	ret = s5k3t1_init_controls(s5k3t1);
++	if (ret) {
++		dev_err_probe(s5k3t1->dev, ret, "failed to init controls\n");
++		goto power_off;
++	}
++
++	s5k3t1->sd.state_lock = s5k3t1->ctrl_handler.lock;
++	s5k3t1->sd.internal_ops = &s5k3t1_internal_ops;
++	s5k3t1->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	s5k3t1->sd.entity.ops = &s5k3t1_subdev_entity_ops;
++	s5k3t1->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	s5k3t1->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&s5k3t1->sd.entity, 1, &s5k3t1->pad);
++	if (ret)
++		goto v4l2_ctrl_handler_free;
++
++	ret = v4l2_subdev_init_finalize(&s5k3t1->sd);
++	if (ret < 0)
++		goto media_entity_cleanup;
++
++	pm_runtime_set_active(s5k3t1->dev);
++	pm_runtime_enable(s5k3t1->dev);
++
++	ret = v4l2_async_register_subdev_sensor(&s5k3t1->sd);
++	if (ret < 0)
++		goto subdev_cleanup;
++
++	pm_runtime_set_autosuspend_delay(s5k3t1->dev, 1000);
++	pm_runtime_use_autosuspend(s5k3t1->dev);
++	pm_runtime_idle(s5k3t1->dev);
++
++	return 0;
++
++subdev_cleanup:
++	v4l2_subdev_cleanup(&s5k3t1->sd);
++	pm_runtime_disable(s5k3t1->dev);
++	pm_runtime_set_suspended(s5k3t1->dev);
++media_entity_cleanup:
++	media_entity_cleanup(&s5k3t1->sd.entity);
++v4l2_ctrl_handler_free:
++	v4l2_ctrl_handler_free(s5k3t1->sd.ctrl_handler);
++power_off:
++	s5k3t1_power_off(s5k3t1->dev);
++	return ret;
++}
++
++static void s5k3t1_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct s5k3t1 *s5k3t1 = to_s5k3t1(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(sd->ctrl_handler);
++	pm_runtime_disable(s5k3t1->dev);
++
++	if (!pm_runtime_status_suspended(s5k3t1->dev)) {
++		s5k3t1_power_off(s5k3t1->dev);
++		pm_runtime_set_suspended(s5k3t1->dev);
++	}
++}
++
++static const struct dev_pm_ops s5k3t1_pm_ops = {
++	SET_RUNTIME_PM_OPS(s5k3t1_power_off, s5k3t1_power_on, NULL)
++};
++
++static const struct of_device_id s5k3t1_of_match[] = {
++	{ .compatible = "samsung,s5k3t1" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, s5k3t1_of_match);
++
++static struct i2c_driver s5k3t1_i2c_driver = {
++	.driver = {
++		.name = "s5k3t1",
++		.pm = &s5k3t1_pm_ops,
++		.of_match_table = s5k3t1_of_match,
++	},
++	.probe = s5k3t1_probe,
++	.remove = s5k3t1_remove,
++};
++
++module_i2c_driver(s5k3t1_i2c_driver);
++
++MODULE_DESCRIPTION("Samsung S5K3T1 image sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/platform/qcom/camss/camss-csid.c
+index 5d40e374bea5..41e7a1bdd160 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -695,13 +695,16 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
+ 			return ret;
+ 
+ 		ret = pm_runtime_resume_and_get(dev);
+-		if (ret < 0)
++		if (ret < 0) {
++			csid->res->parent_dev_ops->put(camss, csid->id);
+ 			return ret;
++		}
+ 
+ 		ret = regulator_bulk_enable(csid->num_supplies,
+ 					    csid->supplies);
+ 		if (ret < 0) {
+ 			pm_runtime_put_sync(dev);
++			csid->res->parent_dev_ops->put(camss, csid->id);
+ 			return ret;
+ 		}
+ 
+@@ -710,6 +713,7 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
+ 			regulator_bulk_disable(csid->num_supplies,
+ 					       csid->supplies);
+ 			pm_runtime_put_sync(dev);
++			csid->res->parent_dev_ops->put(camss, csid->id);
+ 			return ret;
+ 		}
+ 
+@@ -718,6 +722,7 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
+ 			regulator_bulk_disable(csid->num_supplies,
+ 					       csid->supplies);
+ 			pm_runtime_put_sync(dev);
++			csid->res->parent_dev_ops->put(camss, csid->id);
+ 			return ret;
+ 		}
+ 
+@@ -732,6 +737,7 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
+ 			regulator_bulk_disable(csid->num_supplies,
+ 					       csid->supplies);
+ 			pm_runtime_put_sync(dev);
++			csid->res->parent_dev_ops->put(camss, csid->id);
+ 			return ret;
+ 		}
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index cb53fc4da081..58876b19ce9d 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -5708,6 +5708,8 @@ static const struct camss_resources sdm845_resources = {
+ 	.csiphy_res = csiphy_res_845,
+ 	.csid_res = csid_res_845,
+ 	.vfe_res = vfe_res_845,
++	.icc_res = icc_res_sm6150,
++	.icc_path_num = ARRAY_SIZE(icc_res_sm6150),
+ 	.csiphy_num = ARRAY_SIZE(csiphy_res_845),
+ 	.csid_num = ARRAY_SIZE(csid_res_845),
+ 	.vfe_num = ARRAY_SIZE(vfe_res_845),
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 93fa77f05834..dbffc8e26794 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -453,6 +453,7 @@ enum venus_inst_modes {
+  * @done:	a completion for sync HFI operation
+  * @error:	an error returned during last HFI sync operation
+  * @session_error:	a flag rised by HFI interface in case of session error
++ * @session_release_attempted: an HFI session release was already attempted
+  * @ops:		HFI operations
+  * @session_type:	the type of the session (decoder or encoder)
+  * @hprop:	a union used as a holder by get property
+@@ -463,6 +464,8 @@ enum venus_inst_modes {
+  * @drain_active:	Drain sequence is in progress
+  * @flags:	bitmask flags describing current instance mode
+  * @dpb_ids:	DPB buffer ID's
++ * @eos_va:	kernel cookie of the buffer used to signal EOS
++ * @eos_da:	device address of the buffer used to signal EOS
+  */
+ struct venus_inst {
+ 	struct list_head list;
+@@ -524,6 +527,7 @@ struct venus_inst {
+ 	struct completion done;
+ 	unsigned int error;
+ 	bool session_error;
++	bool session_release_attempted;
+ 	const struct hfi_inst_ops *ops;
+ 	u32 session_type;
+ 	union hfi_get_property hprop;
+@@ -534,6 +538,8 @@ struct venus_inst {
+ 	bool drain_active;
+ 	enum venus_inst_modes flags;
+ 	struct ida dpb_ids;
++	void *eos_va;
++	dma_addr_t eos_da;
+ };
+ 
+ #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)
+diff --git a/drivers/media/platform/qcom/venus/pm_helpers.c b/drivers/media/platform/qcom/venus/pm_helpers.c
+index e88e66be4f6d..bea27f5ab166 100644
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -835,34 +835,47 @@ static int acquire_core(struct venus_inst *inst)
+ {
+ 	struct venus_core *core = inst->core;
+ 	unsigned int coreid_mask = 0;
++	int ret;
+ 
+ 	if (inst->core_acquired)
+ 		return 0;
+ 
+-	inst->core_acquired = true;
+-
+ 	if (inst->clk_data.core_id & VIDC_CORE_ID_1) {
+-		if (core->core0_usage_count++)
++		if (core->core0_usage_count++) {
++			inst->core_acquired = true;
+ 			return 0;
++		}
+ 
+ 		coreid_mask = VIDC_CORE_ID_1;
+ 	}
+ 
+ 	if (inst->clk_data.core_id & VIDC_CORE_ID_2) {
+-		if (core->core1_usage_count++)
++		if (core->core1_usage_count++) {
++			inst->core_acquired = true;
+ 			return 0;
++		}
+ 
+ 		coreid_mask |= VIDC_CORE_ID_2;
+ 	}
+ 
+-	return poweron_coreid(core, coreid_mask);
++	ret = poweron_coreid(core, coreid_mask);
++	if (ret) {
++		if (coreid_mask & VIDC_CORE_ID_1)
++			core->core0_usage_count--;
++		if (coreid_mask & VIDC_CORE_ID_2)
++			core->core1_usage_count--;
++		return ret;
++	}
++
++	inst->core_acquired = true;
++	return 0;
+ }
+ 
+ static int release_core(struct venus_inst *inst)
+ {
+ 	struct venus_core *core = inst->core;
+ 	unsigned int coreid_mask = 0;
+-	int ret;
++	int ret = 0;
+ 
+ 	if (!inst->core_acquired)
+ 		return 0;
+@@ -883,12 +896,12 @@ static int release_core(struct venus_inst *inst)
+ 
+ 	ret = poweroff_coreid(core, coreid_mask);
+ 	if (ret)
+-		return ret;
++		dev_err(core->dev, "failed to power off core (%d)\n", ret);
+ 
+ done:
+ 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
+ 	inst->core_acquired = false;
+-	return 0;
++	return ret;
+ }
+ 
+ static int coreid_power_v4(struct venus_inst *inst, int on)
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 6a43ea191da1..f8be14b04b33 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -4,9 +4,11 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/clk.h>
++#include <linux/dma-mapping.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-event.h>
+@@ -21,6 +23,8 @@
+ #include "vdec.h"
+ #include "pm_helpers.h"
+ 
++#define VDEC_EOS_BUF_SIZE	SZ_4K
++
+ /*
+  * Three resons to keep MPLANE formats (despite that the number of planes
+  * currently is one):
+@@ -317,6 +321,33 @@ static int vdec_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ 	return 0;
+ }
+ 
++static bool vdec_crop_valid(struct venus_inst *inst)
++{
++	if (!inst->crop.width || !inst->crop.height)
++		return false;
++
++	if (inst->crop.left < 0 || inst->crop.top < 0)
++		return false;
++
++	if ((u32)inst->crop.left > inst->width ||
++	    (u32)inst->crop.top > inst->height)
++		return false;
++
++	if (inst->crop.width > inst->width - (u32)inst->crop.left ||
++	    inst->crop.height > inst->height - (u32)inst->crop.top)
++		return false;
++
++	return true;
++}
++
++static void vdec_reset_crop(struct venus_inst *inst)
++{
++	inst->crop.top = 0;
++	inst->crop.left = 0;
++	inst->crop.width = inst->width;
++	inst->crop.height = inst->height;
++}
++
+ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ {
+ 	struct venus_inst *inst = to_inst(file);
+@@ -372,10 +403,13 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ 
+ 	inst->width = format.fmt.pix_mp.width;
+ 	inst->height = format.fmt.pix_mp.height;
+-	inst->crop.top = 0;
+-	inst->crop.left = 0;
+-	inst->crop.width = inst->width;
+-	inst->crop.height = inst->height;
++	/*
++	 * CAPTURE S_FMT follows a SOURCE_CHANGE event and must not clobber the
++	 * crop reported by the firmware for the new resolution. Keep the crop
++	 * only if it is still valid and fits inside the new coded size.
++	 */
++	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE || !vdec_crop_valid(inst))
++		vdec_reset_crop(inst);
+ 
+ 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+ 		inst->fmt_out = fmt;
+@@ -420,7 +454,14 @@ vdec_g_selection(struct file *file, void *fh, struct v4l2_selection *s)
+ 	case V4L2_SEL_TGT_COMPOSE:
+ 		if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+ 			return -EINVAL;
+-		s->r = inst->crop;
++		if (vdec_crop_valid(inst)) {
++			s->r = inst->crop;
++		} else {
++			s->r.left = 0;
++			s->r.top = 0;
++			s->r.width = inst->width;
++			s->r.height = inst->height;
++		}
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -574,10 +615,28 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
+ 		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
+ 		 */
+ 
+-		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87))
++		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
+ 			fdata.device_addr = 0;
+-		else
+-			fdata.device_addr = 0xdeadb000;
++		} else {
++			/*
++			 * Firmware may validate the address of the EOS buffer,
++			 * so hand it a real one rather than a made-up address.
++			 */
++			if (!inst->eos_va) {
++				inst->eos_va = dma_alloc_attrs(inst->core->dev,
++							       VDEC_EOS_BUF_SIZE,
++							       &inst->eos_da,
++							       GFP_KERNEL,
++							       DMA_ATTR_NO_KERNEL_MAPPING);
++				if (!inst->eos_va) {
++					ret = -ENOMEM;
++					goto unlock;
++				}
++			}
++
++			fdata.device_addr = inst->eos_da;
++			fdata.alloc_len = VDEC_EOS_BUF_SIZE;
++		}
+ 
+ 		ret = hfi_session_process_buf(inst, &fdata);
+ 
+@@ -880,6 +939,8 @@ static int vdec_session_init(struct venus_inst *inst)
+ 	else if (ret)
+ 		return ret;
+ 
++	inst->session_release_attempted = false;
++
+ 	ret = venus_helper_set_input_resolution(inst, frame_width_min(inst),
+ 						frame_height_min(inst));
+ 	if (ret)
+@@ -1111,6 +1172,8 @@ static int vdec_start_capture(struct venus_inst *inst)
+ 
+ static int vdec_start_output(struct venus_inst *inst)
+ {
++	struct vb2_queue *dst_vq;
++	bool cap_waiting;
+ 	int ret;
+ 
+ 	if (inst->codec_state == VENUS_DEC_STATE_SEEK) {
+@@ -1123,11 +1186,27 @@ static int vdec_start_output(struct venus_inst *inst)
+ 		} else {
+ 			inst->codec_state = VENUS_DEC_STATE_DECODING;
+ 
+-			if (inst->streamon_cap) {
++			/*
++			 * If CAPTURE was streamed on first, vdec_start_capture()
++			 * returned early because OUTPUT was not streaming, so
++			 * start the capture side from here.
++			 */
++			dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
++			cap_waiting = !inst->streamon_cap && vb2_is_streaming(dst_vq);
++
++			if (inst->streamon_cap || cap_waiting) {
+ 				ret = venus_helper_queue_dpb_bufs(inst);
+ 				if (ret)
+ 					return ret;
+ 			}
++
++			if (cap_waiting) {
++				ret = venus_helper_process_initial_cap_bufs(inst);
++				if (ret)
++					return ret;
++
++				inst->streamon_cap = 1;
++			}
+ 		}
+ 		goto done;
+ 	}
+@@ -1314,6 +1393,7 @@ static void vdec_session_release(struct venus_inst *inst)
+ 	struct venus_core *core = inst->core;
+ 	int ret, abort = 0;
+ 
++	inst->session_release_attempted = true;
+ 	vdec_pm_get(inst);
+ 
+ 	mutex_lock(&inst->lock);
+@@ -1509,6 +1589,8 @@ static void vdec_event_change(struct venus_inst *inst,
+ 		inst->crop.width = ev_data->width;
+ 		inst->crop.height = ev_data->height;
+ 	}
++	if (!vdec_crop_valid(inst))
++		vdec_reset_crop(inst);
+ 
+ 	inst->fw_min_cnt = ev_data->buf_count;
+ 	/* overwriting this to 11 for vp9 due to fw bug */
+@@ -1761,8 +1843,31 @@ static int vdec_close(struct file *file)
+ 
+ 	vdec_pm_get(inst);
+ 	cancel_work_sync(&inst->delayed_process_work);
++	/*
++	 * If no buffer was ever prepared, vdec_buf_cleanup() will not run
++	 * from v4l2_m2m_ctx_release() and the session created by REQBUFS is
++	 * left behind. Stop both queues while m2m_ctx is still alive so the
++	 * normal stop_streaming path runs, then release the remaining session.
++	 * Normal closes with prepared buffers keep the old path.
++	 */
++	if (!inst->buf_count && inst->state != INST_UNINIT &&
++	    !inst->session_release_attempted) {
++		mutex_lock(&inst->ctx_q_lock);
++		v4l2_m2m_streamoff(file, inst->m2m_ctx,
++				   V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		v4l2_m2m_streamoff(file, inst->m2m_ctx,
++				   V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++		mutex_unlock(&inst->ctx_q_lock);
++
++		if (inst->state != INST_UNINIT &&
++		    !inst->session_release_attempted)
++			vdec_session_release(inst);
++	}
+ 	venus_close_common(inst, file);
+ 	ida_destroy(&inst->dpb_ids);
++	if (inst->eos_va)
++		dma_free_attrs(inst->core->dev, VDEC_EOS_BUF_SIZE, inst->eos_va,
++			       inst->eos_da, DMA_ATTR_NO_KERNEL_MAPPING);
+ 	vdec_pm_put(inst, false);
+ 
+ 	kfree(inst);
+diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
+index 79acf7c1ec9a..efb77440a44b 100644
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -4,9 +4,11 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/clk.h>
++#include <linux/dma-mapping.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <media/v4l2-mem2mem.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -21,6 +23,8 @@
+ #include "venc.h"
+ #include "pm_helpers.h"
+ 
++#define VENC_EOS_BUF_SIZE	SZ_4K
++
+ #define NUM_B_FRAMES_MAX	4
+ 
+ /*
+@@ -287,6 +291,16 @@ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ 	format.fmt.pix_mp.height = orig_pixmp.height;
+ 	venc_try_fmt_common(inst, &format);
+ 
++	/*
++	 * A new OUTPUT resolution invalidates any CAPTURE buffer size
++	 * negotiated for the previous resolution. Clear it so G_FMT reports
++	 * the framesz of the new resolution instead of a stale larger value.
++	 */
++	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
++	    (inst->width != format.fmt.pix_mp.width ||
++	     inst->height != format.fmt.pix_mp.height))
++		inst->output_buf_size = 0;
++
+ 	inst->width = format.fmt.pix_mp.width;
+ 	inst->height = format.fmt.pix_mp.height;
+ 
+@@ -322,6 +336,13 @@ static int venc_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ 		pixmp->ycbcr_enc = inst->ycbcr_enc;
+ 		pixmp->quantization = inst->quantization;
+ 		pixmp->xfer_func = inst->xfer_func;
++		/*
++		 * S_FMT(CAPTURE) may request a buffer larger than the compressed
++		 * framesz estimate, and venc_queue_setup() uses
++		 * max(framesz, output_buf_size) as the vb2 minimum. Report the
++		 * same value here so userspace allocates a dmabuf that QBUF accepts.
++		 */
++		pixmp->plane_fmt[0].sizeimage = inst->output_buf_size;
+ 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		pixmp->width = inst->out_width;
+ 		pixmp->height = inst->out_height;
+@@ -546,9 +567,26 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
+ 		if (!(inst->streamon_out && inst->streamon_cap))
+ 			goto unlock;
+ 
++		/*
++		 * Firmware may validate the address of the EOS buffer, so hand
++		 * it a real one rather than a made-up address.
++		 */
++		if (!inst->eos_va) {
++			inst->eos_va = dma_alloc_attrs(inst->core->dev,
++						       VENC_EOS_BUF_SIZE,
++						       &inst->eos_da,
++						       GFP_KERNEL,
++						       DMA_ATTR_NO_KERNEL_MAPPING);
++			if (!inst->eos_va) {
++				ret = -ENOMEM;
++				goto unlock;
++			}
++		}
++
+ 		fdata.buffer_type = HFI_BUFFER_INPUT;
+ 		fdata.flags |= HFI_BUFFERFLAG_EOS;
+-		fdata.device_addr = 0xdeadb000;
++		fdata.device_addr = inst->eos_da;
++		fdata.alloc_len = VENC_EOS_BUF_SIZE;
+ 
+ 		ret = hfi_session_process_buf(inst, &fdata);
+ 
+@@ -1034,6 +1072,8 @@ static int venc_init_session(struct venus_inst *inst)
+ 	else if (ret)
+ 		return ret;
+ 
++	inst->session_release_attempted = false;
++
+ 	ret = venus_helper_set_stride(inst, inst->out_width,
+ 				      inst->out_height);
+ 	if (ret)
+@@ -1183,6 +1223,7 @@ static void venc_release_session(struct venus_inst *inst)
+ {
+ 	int ret;
+ 
++	inst->session_release_attempted = true;
+ 	venc_pm_get(inst);
+ 
+ 	mutex_lock(&inst->lock);
+@@ -1537,7 +1578,30 @@ static int venc_close(struct file *file)
+ 	struct venus_inst *inst = to_inst(file);
+ 
+ 	venc_pm_get(inst);
++	/*
++	 * If no buffer was ever prepared, venc_buf_cleanup() will not run
++	 * from v4l2_m2m_ctx_release() and the session created by REQBUFS is
++	 * left behind. Stop both queues while m2m_ctx is still alive so the
++	 * normal stop_streaming path runs, then release the remaining session.
++	 * Normal closes with prepared buffers keep the old path.
++	 */
++	if (!inst->buf_count && inst->state != INST_UNINIT &&
++	    !inst->session_release_attempted) {
++		mutex_lock(&inst->ctx_q_lock);
++		v4l2_m2m_streamoff(file, inst->m2m_ctx,
++				   V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		v4l2_m2m_streamoff(file, inst->m2m_ctx,
++				   V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++		mutex_unlock(&inst->ctx_q_lock);
++
++		if (inst->state != INST_UNINIT &&
++		    !inst->session_release_attempted)
++			venc_release_session(inst);
++	}
+ 	venus_close_common(inst, file);
++	if (inst->eos_va)
++		dma_free_attrs(inst->core->dev, VENC_EOS_BUF_SIZE, inst->eos_va,
++			       inst->eos_da, DMA_ATTR_NO_KERNEL_MAPPING);
+ 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
+ 	venc_pm_put(inst, false);
+ 
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index af18ff1992ee..e0a5246c838a 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -2538,8 +2538,13 @@ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
+ 		return 0;
+ 
+ 	src_perms = BIT(QCOM_SCM_VMID_HLOS);
+-	return qcom_scm_assign_mem(res.start, resource_size(&res), &src_perms,
++	err = qcom_scm_assign_mem(res.start, resource_size(&res), &src_perms,
+ 				  cctx->vmperms, cctx->vmcount);
++	if (err == -EINVAL || err == -EOPNOTSUPP) {
++		dev_warn(rdev, "Skipping SCM assign_mem for reserved heap (%d)\n", err);
++		return 0;
++	}
++	return err;
+ }
+ 
+ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+diff --git a/drivers/net/wireless/ath/ath10k/core.c b/drivers/net/wireless/ath/ath10k/core.c
+index 7c2939cbde5f..cdcf0068ed34 100644
+--- a/drivers/net/wireless/ath/ath10k/core.c
++++ b/drivers/net/wireless/ath/ath10k/core.c
+@@ -37,6 +37,11 @@ static unsigned int ath10k_cryptmode_param;
+ static bool uart_print;
+ static bool skip_otp;
+ static bool fw_diag_log;
++bool ath10k_awdl_inject;
++
++/* AWDL injection options. Only used when ath10k_awdl_inject is true. */
++bool ath10k_awdl_defer_unmap;
++bool ath10k_awdl_rx_fragfix;
+ 
+ /* frame mode values are mapped as per enum ath10k_hw_txrx_mode */
+ unsigned int ath10k_frame_mode = ATH10K_HW_TXRX_NATIVE_WIFI;
+@@ -50,6 +55,9 @@ module_param_named(cryptmode, ath10k_cryptmode_param, uint, 0644);
+ module_param(uart_print, bool, 0644);
+ module_param(skip_otp, bool, 0644);
+ module_param(fw_diag_log, bool, 0644);
++module_param_named(awdl_inject, ath10k_awdl_inject, bool, 0644);
++module_param_named(awdl_defer_unmap, ath10k_awdl_defer_unmap, bool, 0644);
++module_param_named(awdl_rx_fragfix, ath10k_awdl_rx_fragfix, bool, 0644);
+ module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
+ module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
+ 
+@@ -61,6 +69,9 @@ MODULE_PARM_DESC(frame_mode,
+ 		 "Datapath frame mode (0: raw, 1: native wifi (default), 2: ethernet)");
+ MODULE_PARM_DESC(coredump_mask, "Bitfield of what to include in firmware crash file");
+ MODULE_PARM_DESC(fw_diag_log, "Diag based fw log debugging");
++MODULE_PARM_DESC(awdl_inject, "Enable AWDL monitor RX and hidden-STA raw TX injection (default: false)");
++MODULE_PARM_DESC(awdl_defer_unmap, "Defer AWDL WMI mgmt-TX CE3 buffer unmap/free by 5 ms (default: false)");
++MODULE_PARM_DESC(awdl_rx_fragfix, "Enable bounded RX A-MSDU fragment handling using last_frag bit 0 (default: false)");
+ 
+ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
+ 	{
+@@ -2986,6 +2997,13 @@ int ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode,
+ 
+ 	ar->running_fw = fw;
+ 
++	if (QCA_REV_WCN3990(ar) && ath10k_awdl_inject) {
++		ar->htt.max_num_amsdu = 1;
++	} else if (!ath10k_awdl_inject &&
++		   !test_bit(ATH10K_FLAG_RAW_MODE, &ar->dev_flags)) {
++		ar->htt.max_num_amsdu = ATH10K_HTT_MAX_NUM_AMSDU_DEFAULT;
++	}
++
+ 	if (!test_bit(ATH10K_FW_FEATURE_NON_BMI,
+ 		      ar->running_fw->fw_file.fw_features)) {
+ 		ath10k_bmi_start(ar);
+@@ -3329,13 +3347,18 @@ int ath10k_wait_for_suspend(struct ath10k *ar, u32 suspend_opt)
+ void ath10k_core_stop(struct ath10k *ar)
+ {
+ 	lockdep_assert_held(&ar->conf_mutex);
+-	ath10k_debug_stop(ar);
+ 
+-	/* try to suspend target */
+-	if (ar->state != ATH10K_STATE_RESTARTING &&
+-	    ar->state != ATH10K_STATE_UTF)
+-		ath10k_wait_for_suspend(ar, WMI_PDEV_SUSPEND_AND_DISABLE_INTR);
++	if (!ar->skip_pdev_suspend) {
++		ath10k_debug_stop(ar);
++
++		/* try to suspend target */
++		if (ar->state != ATH10K_STATE_RESTARTING &&
++		    ar->state != ATH10K_STATE_UTF)
++			ath10k_wait_for_suspend(ar,
++						WMI_PDEV_SUSPEND_AND_DISABLE_INTR);
++	}
+ 
++	ar->skip_pdev_suspend = false;
+ 	ath10k_hif_stop(ar);
+ 	ath10k_htt_tx_stop(&ar->htt);
+ 	ath10k_htt_rx_free(&ar->htt);
+@@ -3632,6 +3655,8 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
+ 	ar->hw_rev = hw_rev;
+ 	ar->hif.ops = hif_ops;
+ 	ar->hif.bus = bus;
++	ar->awdl_vdev_id = -1;
++	ar->awdl_vdev_started = false;
+ 
+ 	switch (hw_rev) {
+ 	case ATH10K_HW_QCA988X:
+@@ -3724,6 +3749,9 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
+ 
+ 	INIT_WORK(&ar->wmi_mgmt_tx_work, ath10k_mgmt_over_wmi_tx_work);
+ 	skb_queue_head_init(&ar->wmi_mgmt_tx_queue);
++	atomic_set(&ar->wmi.awdl_pending, 0);
++	init_waitqueue_head(&ar->wmi.awdl_idle_wq);
++	ath10k_htc_awdl_defer_init(ar);
+ 
+ 	INIT_WORK(&ar->register_work, ath10k_core_register_work);
+ 	INIT_WORK(&ar->restart_work, ath10k_core_restart);
+@@ -3764,6 +3792,7 @@ EXPORT_SYMBOL(ath10k_core_create);
+ 
+ void ath10k_core_destroy(struct ath10k *ar)
+ {
++	ath10k_htc_awdl_defer_drain(ar);
+ 	destroy_workqueue(ar->workqueue);
+ 
+ 	destroy_workqueue(ar->workqueue_aux);
+diff --git a/drivers/net/wireless/ath/ath10k/core.h b/drivers/net/wireless/ath/ath10k/core.h
+index dfee432615eb..4eb327b895b0 100644
+--- a/drivers/net/wireless/ath/ath10k/core.h
++++ b/drivers/net/wireless/ath/ath10k/core.h
+@@ -16,6 +16,9 @@
+ #include <linux/uuid.h>
+ #include <linux/time.h>
+ #include <linux/leds.h>
++#include <linux/atomic.h>
++#include <linux/mutex.h>
++#include <linux/wait.h>
+ 
+ #include "htt.h"
+ #include "htc.h"
+@@ -118,6 +121,7 @@ enum ath10k_skb_flags {
+ 	ATH10K_SKB_F_QOS = BIT(4),
+ 	ATH10K_SKB_F_RAW_TX = BIT(5),
+ 	ATH10K_SKB_F_NOACK_TID = BIT(6),
++	ATH10K_SKB_F_AWDL = BIT(7),
+ };
+ 
+ struct ath10k_skb_cb {
+@@ -131,6 +135,9 @@ struct ath10k_skb_cb {
+ 	u32 ucast_cipher;
+ } __packed;
+ 
++/* Marks WMI management-TX skbs generated for AWDL frames (skb->mark). */
++#define ATH10K_SKB_MARK_AWDL	0x4157444c
++
+ struct ath10k_skb_rxcb {
+ 	dma_addr_t paddr;
+ 	struct hlist_node hlist;
+@@ -209,6 +216,11 @@ struct ath10k_wmi {
+ 	/* Protected by data_lock */
+ 	struct idr mgmt_pending_tx;
+ 
++	/* Number of AWDL mgmt frames owned by the driver/firmware. */
++	atomic_t awdl_pending;
++	/* Woken when awdl_pending drops to zero. */
++	wait_queue_head_t awdl_idle_wq;
++
+ 	u32 num_mem_chunks;
+ 	u32 rx_decap_mode;
+ 	struct ath10k_mem_chunk mem_chunks[WMI_MAX_MEM_REQS];
+@@ -592,10 +604,12 @@ struct ath10k_vif {
+ 
+ 	bool is_started;
+ 	bool is_up;
++	bool awdl_self_peer;
+ 	bool spectral_enabled;
+ 	bool ps;
+ 	u32 aid;
+ 	u8 bssid[ETH_ALEN];
++	u8 awdl_self_peer_addr[ETH_ALEN];
+ 
+ 	struct ieee80211_key_conf *wep_keys[WMI_MAX_KEY_INDEX + 1];
+ 	s8 def_wep_key_idx;
+@@ -869,6 +883,9 @@ enum ath10k_dev_flags {
+ 
+ 	/* protected by conf_mutex */
+ 	ATH10K_FLAG_NAPI_ENABLED,
++
++	/* AWDL teardown/flush in progress: stop submitting AWDL WMI commands. */
++	ATH10K_FLAG_AWDL_TX_STOP,
+ };
+ 
+ enum ath10k_cal_mode {
+@@ -1141,6 +1158,10 @@ struct ath10k {
+ 	bool monitor;
+ 	int monitor_vdev_id;
+ 	bool monitor_started;
++	int awdl_vdev_id;
++	bool awdl_vdev_started;
++	bool awdl_recover_pending;
++	bool skip_pdev_suspend;
+ 	unsigned int filter_flags;
+ 	unsigned long dev_flags;
+ 	bool dfs_block_radar_events;
+@@ -1336,6 +1357,18 @@ static inline bool ath10k_peer_stats_enabled(struct ath10k *ar)
+ 	return false;
+ }
+ 
++#define ATH10K_AWDL_MAX_FRAME_LEN	4096
++
++extern bool ath10k_awdl_inject;
++extern bool ath10k_awdl_defer_unmap;
++extern bool ath10k_awdl_rx_fragfix;
++
++static inline void ath10k_awdl_pending_put(struct ath10k *ar)
++{
++	if (atomic_dec_if_positive(&ar->wmi.awdl_pending) == 0)
++		wake_up_all(&ar->wmi.awdl_idle_wq);
++}
++
+ extern unsigned int ath10k_frame_mode;
+ extern unsigned long ath10k_coredump_mask;
+ 
+diff --git a/drivers/net/wireless/ath/ath10k/hif.h b/drivers/net/wireless/ath/ath10k/hif.h
+index 9e45fd9073a6..b93529c39f27 100644
+--- a/drivers/net/wireless/ath/ath10k/hif.h
++++ b/drivers/net/wireless/ath/ath10k/hif.h
+@@ -136,7 +136,8 @@ static inline int ath10k_hif_start(struct ath10k *ar)
+ 
+ static inline void ath10k_hif_stop(struct ath10k *ar)
+ {
+-	return ar->hif.ops->stop(ar);
++	ar->hif.ops->stop(ar);
++	ath10k_htc_awdl_defer_drain(ar);
+ }
+ 
+ static inline int ath10k_hif_start_post(struct ath10k *ar)
+diff --git a/drivers/net/wireless/ath/ath10k/htc.c b/drivers/net/wireless/ath/ath10k/htc.c
+index 821a12090ba9..e9a8251838dc 100644
+--- a/drivers/net/wireless/ath/ath10k/htc.c
++++ b/drivers/net/wireless/ath/ath10k/htc.c
+@@ -6,6 +6,9 @@
+  */
+ 
+ #include <linux/export.h>
++#include <linux/delay.h>
++#include <linux/jiffies.h>
++#include <linux/ktime.h>
+ 
+ #include "core.h"
+ #include "hif.h"
+@@ -50,6 +53,208 @@ static inline void ath10k_htc_restore_tx_skb(struct ath10k_htc *htc,
+ 	skb_pull(skb, sizeof(struct ath10k_htc_hdr));
+ }
+ 
++static void ath10k_htc_awdl_defer_release(struct ath10k *ar,
++					  struct sk_buff *skb)
++{
++	struct ath10k_htc *htc = &ar->htc;
++	struct ath10k_skb_cb *skb_cb = ATH10K_SKB_CB(skb);
++	struct ath10k_htc_ep *ep;
++
++	if (skb_cb->eid >= ATH10K_HTC_EP_COUNT) {
++		dev_kfree_skb_any(skb);
++		return;
++	}
++
++	ep = &htc->endpoint[skb_cb->eid];
++	ath10k_htc_restore_tx_skb(htc, skb);
++
++	if (!ep->ep_ops.ep_tx_complete) {
++		ath10k_warn(ar, "no tx handler for eid %d\n", ep->eid);
++		dev_kfree_skb_any(skb);
++		return;
++	}
++
++	ep->ep_ops.ep_tx_complete(ar, skb);
++}
++
++static void ath10k_htc_awdl_defer_work(struct work_struct *work)
++{
++	struct delayed_work *dwork = to_delayed_work(work);
++	struct ath10k_htc *htc = container_of(dwork, struct ath10k_htc,
++					      awdl_defer_work);
++	struct ath10k *ar = htc->ar;
++
++	for (;;) {
++		unsigned long flags;
++		struct sk_buff *batch[16];
++		u64 now, next_ns = 0;
++		unsigned int n = 0;
++		int i;
++
++		now = ktime_get_ns();
++		spin_lock_irqsave(&htc->awdl_defer_lock, flags);
++		if (htc->awdl_defer_draining) {
++			spin_unlock_irqrestore(&htc->awdl_defer_lock, flags);
++			break;
++		}
++		while (htc->awdl_defer_count && n < ARRAY_SIZE(batch)) {
++			unsigned int head = htc->awdl_defer_head;
++
++			if (now < htc->awdl_defer_until_ns[head]) {
++				next_ns = htc->awdl_defer_until_ns[head];
++				break;
++			}
++			batch[n++] = htc->awdl_defer_skbs[head];
++			htc->awdl_defer_skbs[head] = NULL;
++			htc->awdl_defer_head =
++				(head + 1) % ATH10K_AWDL_DEFER_MAX;
++			htc->awdl_defer_count--;
++		}
++		if (next_ns) {
++			u64 now2 = ktime_get_ns();
++			unsigned long delay_j = 0;
++
++			if (now2 < next_ns) {
++				u64 delta_us =
++					DIV_ROUND_UP(next_ns - now2, 1000);
++
++				delay_j = usecs_to_jiffies(delta_us);
++				if (!delay_j)
++					delay_j = 1;
++			}
++			schedule_delayed_work(&htc->awdl_defer_work,
++					      delay_j);
++		}
++		spin_unlock_irqrestore(&htc->awdl_defer_lock, flags);
++
++		for (i = 0; i < n; i++)
++			ath10k_htc_awdl_defer_release(ar, batch[i]);
++
++		if (n == ARRAY_SIZE(batch))
++			continue;
++		break;
++	}
++}
++
++void ath10k_htc_awdl_defer_init(struct ath10k *ar)
++{
++	struct ath10k_htc *htc = &ar->htc;
++
++	htc->ar = ar;
++	INIT_DELAYED_WORK(&htc->awdl_defer_work,
++			  ath10k_htc_awdl_defer_work);
++	mutex_init(&htc->awdl_defer_drain_lock);
++	spin_lock_init(&htc->awdl_defer_lock);
++	htc->awdl_defer_head = 0;
++	htc->awdl_defer_tail = 0;
++	htc->awdl_defer_count = 0;
++	htc->awdl_defer_draining = false;
++}
++
++void ath10k_htc_awdl_defer_drain(struct ath10k *ar)
++{
++	struct ath10k_htc *htc = &ar->htc;
++	struct sk_buff *skb;
++	unsigned long flags;
++
++	if (!QCA_REV_WCN3990(ar))
++		return;
++
++	mutex_lock(&htc->awdl_defer_drain_lock);
++
++	spin_lock_irqsave(&htc->awdl_defer_lock, flags);
++	htc->awdl_defer_draining = true;
++	spin_unlock_irqrestore(&htc->awdl_defer_lock, flags);
++
++	cancel_delayed_work_sync(&htc->awdl_defer_work);
++
++	for (;;) {
++		u64 until = 0;
++
++		skb = NULL;
++		spin_lock_irqsave(&htc->awdl_defer_lock, flags);
++		if (htc->awdl_defer_count) {
++			unsigned int head = htc->awdl_defer_head;
++
++			until = htc->awdl_defer_until_ns[head];
++			if (ktime_get_ns() >= until) {
++				skb = htc->awdl_defer_skbs[head];
++				htc->awdl_defer_skbs[head] = NULL;
++				htc->awdl_defer_head =
++					(head + 1) % ATH10K_AWDL_DEFER_MAX;
++				htc->awdl_defer_count--;
++			}
++		}
++		spin_unlock_irqrestore(&htc->awdl_defer_lock, flags);
++
++		if (skb) {
++			ath10k_htc_awdl_defer_release(ar, skb);
++			continue;
++		}
++		if (!until)
++			break;
++
++		{
++			u64 now = ktime_get_ns();
++
++			if (now < until) {
++				u64 delta_us = DIV_ROUND_UP(until - now, 1000);
++
++				if (!delta_us)
++					delta_us = 1;
++				usleep_range(delta_us, delta_us + 1000);
++			}
++		}
++	}
++
++	spin_lock_irqsave(&htc->awdl_defer_lock, flags);
++	htc->awdl_defer_draining = false;
++	spin_unlock_irqrestore(&htc->awdl_defer_lock, flags);
++
++	mutex_unlock(&htc->awdl_defer_drain_lock);
++}
++
++static bool ath10k_htc_awdl_defer_enqueue(struct ath10k *ar,
++					  struct sk_buff *skb)
++{
++	struct ath10k_htc *htc = &ar->htc;
++	unsigned long flags;
++	bool queued = false;
++
++	spin_lock_irqsave(&htc->awdl_defer_lock, flags);
++	if (!htc->awdl_defer_draining &&
++	    !test_bit(ATH10K_FLAG_AWDL_TX_STOP, &ar->dev_flags) &&
++	    htc->awdl_defer_count < ATH10K_AWDL_DEFER_MAX) {
++		unsigned int tail = htc->awdl_defer_tail;
++		unsigned int head;
++		u64 now = ktime_get_ns();
++		u64 head_until;
++		unsigned long delay_j;
++
++		htc->awdl_defer_skbs[tail] = skb;
++		htc->awdl_defer_until_ns[tail] =
++			now + ATH10K_AWDL_DEFER_MS * 1000000ULL;
++		htc->awdl_defer_tail = (tail + 1) % ATH10K_AWDL_DEFER_MAX;
++		htc->awdl_defer_count++;
++
++		head = htc->awdl_defer_head;
++		head_until = htc->awdl_defer_until_ns[head];
++		delay_j = 0;
++		if (head_until > now) {
++			u64 delta_us = DIV_ROUND_UP(head_until - now, 1000);
++
++			delay_j = usecs_to_jiffies(delta_us);
++			if (!delay_j)
++				delay_j = 1;
++		}
++		schedule_delayed_work(&htc->awdl_defer_work, delay_j);
++		queued = true;
++	}
++	spin_unlock_irqrestore(&htc->awdl_defer_lock, flags);
++
++	return queued;
++}
++
+ void ath10k_htc_notify_tx_completion(struct ath10k_htc_ep *ep,
+ 				     struct sk_buff *skb)
+ {
+@@ -59,16 +264,24 @@ void ath10k_htc_notify_tx_completion(struct ath10k_htc_ep *ep,
+ 	ath10k_dbg(ar, ATH10K_DBG_HTC, "%s: ep %d skb %p\n", __func__,
+ 		   ep->eid, skb);
+ 
++	hdr = (struct ath10k_htc_hdr *)skb->data;
+ 	/* A corner case where the copy completion is reaching to host but still
+ 	 * copy engine is processing it due to which host unmaps corresponding
+ 	 * memory and causes SMMU fault, hence as workaround adding delay
+ 	 * the unmapping memory to avoid SMMU faults.
+ 	 */
+ 	if (ar->hw_params.delay_unmap_buffer &&
+-	    ep->ul_pipe_id == 3)
++	    ep->ul_pipe_id == 3) {
++		bool wanted = READ_ONCE(ath10k_awdl_defer_unmap) &&
++			      QCA_REV_WCN3990(ar) &&
++			      skb->mark == ATH10K_SKB_MARK_AWDL &&
++			      !(hdr->flags & ATH10K_HTC_FLAG_SEND_BUNDLE);
++
++		if (wanted && ath10k_htc_awdl_defer_enqueue(ar, skb))
++			return;
+ 		mdelay(2);
++	}
+ 
+-	hdr = (struct ath10k_htc_hdr *)skb->data;
+ 	ath10k_htc_restore_tx_skb(ep->htc, skb);
+ 
+ 	if (!ep->ep_ops.ep_tx_complete) {
+diff --git a/drivers/net/wireless/ath/ath10k/htc.h b/drivers/net/wireless/ath/ath10k/htc.h
+index 7ff665020015..736800b0108d 100644
+--- a/drivers/net/wireless/ath/ath10k/htc.h
++++ b/drivers/net/wireless/ath/ath10k/htc.h
+@@ -12,6 +12,8 @@
+ #include <linux/bug.h>
+ #include <linux/skbuff.h>
+ #include <linux/timer.h>
++#include <linux/workqueue.h>
++#include <linux/mutex.h>
+ #include <linux/bitfield.h>
+ 
+ struct ath10k;
+@@ -370,6 +372,9 @@ struct ath10k_htc_svc_tx_credits {
+ 	u8  credit_allocation;
+ };
+ 
++#define ATH10K_AWDL_DEFER_MAX	64
++#define ATH10K_AWDL_DEFER_MS	5
++
+ struct ath10k_htc {
+ 	struct ath10k *ar;
+ 	struct ath10k_htc_ep endpoint[ATH10K_HTC_EP_COUNT];
+@@ -388,6 +393,19 @@ struct ath10k_htc {
+ 	int target_credit_size;
+ 	u8 max_msgs_per_htc_bundle;
+ 	int alt_data_credit_size;
++
++	/* Deferred AWDL WMI mgmt-TX CE3 completion unmapping. */
++	struct delayed_work awdl_defer_work;
++	/* Serializes deferred queue drains. */
++	struct mutex awdl_defer_drain_lock;
++	/* Protects the deferred skb ring and its timestamps. */
++	spinlock_t awdl_defer_lock;
++	struct sk_buff *awdl_defer_skbs[ATH10K_AWDL_DEFER_MAX];
++	u64 awdl_defer_until_ns[ATH10K_AWDL_DEFER_MAX];
++	unsigned int awdl_defer_head;
++	unsigned int awdl_defer_tail;
++	unsigned int awdl_defer_count;
++	bool awdl_defer_draining;
+ };
+ 
+ int ath10k_htc_init(struct ath10k *ar);
+@@ -411,6 +429,8 @@ void ath10k_htc_tx_completion_handler(struct ath10k *ar, struct sk_buff *skb);
+ void ath10k_htc_rx_completion_handler(struct ath10k *ar, struct sk_buff *skb);
+ void ath10k_htc_notify_tx_completion(struct ath10k_htc_ep *ep,
+ 				     struct sk_buff *skb);
++void ath10k_htc_awdl_defer_init(struct ath10k *ar);
++void ath10k_htc_awdl_defer_drain(struct ath10k *ar);
+ int ath10k_htc_process_trailer(struct ath10k_htc *htc,
+ 			       u8 *buffer,
+ 			       int length,
+diff --git a/drivers/net/wireless/ath/ath10k/htt_rx.c b/drivers/net/wireless/ath/ath10k/htt_rx.c
+index e0c3bdc3d7e3..f790221cf5ed 100644
+--- a/drivers/net/wireless/ath/ath10k/htt_rx.c
++++ b/drivers/net/wireless/ath/ath10k/htt_rx.c
+@@ -653,16 +653,197 @@ ath10k_htt_rx_handle_amsdu_mon_64(struct ath10k_htt *htt,
+ 	return 0;
+ }
+ 
++static int
++ath10k_htt_rx_amsdu_mon_32_fix(struct ath10k_htt *htt,
++			       struct sk_buff *msdu,
++			       struct htt_rx_in_ord_msdu_desc **msdu_desc,
++			       struct htt_rx_in_ord_msdu_desc *desc_limit)
++{
++	struct ath10k *ar = htt->ar;
++	struct ath10k_hw_params *hw = &ar->hw_params;
++	struct sk_buff *frag_buf, *frag_head = NULL, *prev_frag_buf = NULL;
++	struct htt_rx_in_ord_msdu_desc *ind_desc = *msdu_desc;
++	struct htt_rx_desc *rxd;
++	u32 paddr;
++	int amsdu_len, take;
++	unsigned int frag_total = 0;
++	u8 last_frag;
++
++	if (unlikely(ind_desc >= desc_limit)) {
++		kfree_skb(msdu);
++		return -EINVAL;
++	}
++
++	amsdu_len = __le16_to_cpu(ind_desc->msdu_len);
++	rxd = HTT_RX_BUF_TO_RX_DESC(hw, msdu->data);
++	trace_ath10k_htt_rx_desc(ar, rxd, hw->rx_desc_ops->rx_desc_size);
++
++	skb_put(msdu, hw->rx_desc_ops->rx_desc_size);
++	skb_pull(msdu, hw->rx_desc_ops->rx_desc_size);
++	take = min_t(int, amsdu_len, ath10k_htt_rx_msdu_size(hw));
++	skb_put(msdu, take);
++	amsdu_len -= take;
++
++	if (amsdu_len <= 0)
++		return 0;
++
++	last_frag = ind_desc->reserved & 0x1;
++	if (last_frag) {
++		ath10k_warn(ar, "invalid amsdu len %u, left %d",
++			    __le16_to_cpu(ind_desc->msdu_len), amsdu_len);
++		return 0;
++	}
++
++	while (amsdu_len > 0) {
++		if (ind_desc + 1 >= desc_limit) {
++			ath10k_warn(ar, "amsdu fragment exceeds descriptor budget\n");
++			goto err_free;
++		}
++		ind_desc++;
++		paddr = __le32_to_cpu(ind_desc->msdu_paddr);
++		frag_buf = ath10k_htt_rx_pop_paddr(htt, paddr);
++		if (!frag_buf) {
++			ath10k_warn(ar, "failed to pop amsdu frag paddr: 0x%x",
++				    paddr);
++			goto err_free;
++		}
++		take = min_t(int, amsdu_len, HTT_RX_BUF_SIZE);
++		skb_put(frag_buf, take);
++		frag_buf->next = NULL;
++		if (!frag_head)
++			frag_head = frag_buf;
++		else
++			prev_frag_buf->next = frag_buf;
++		prev_frag_buf = frag_buf;
++		frag_total += take;
++		amsdu_len -= take;
++		last_frag = ind_desc->reserved & 0x1;
++		if (amsdu_len <= 0)
++			break;
++		if (last_frag) {
++			ath10k_warn(ar, "invalid amsdu len %u, left %d",
++				    __le16_to_cpu(ind_desc->msdu_len),
++				    amsdu_len);
++			break;
++		}
++	}
++
++	prev_frag_buf->next = NULL;
++	skb_shinfo(msdu)->frag_list = frag_head;
++	msdu->data_len = frag_total;
++	msdu->len += frag_total;
++	*msdu_desc = ind_desc;
++	return 0;
++
++err_free:
++	if (frag_head)
++		kfree_skb_list(frag_head);
++	kfree_skb(msdu);
++	return -EINVAL;
++}
++
++static int
++ath10k_htt_rx_amsdu_mon_64_fix(struct ath10k_htt *htt,
++			       struct sk_buff *msdu,
++			       struct htt_rx_in_ord_msdu_desc_ext **msdu_desc,
++			       struct htt_rx_in_ord_msdu_desc_ext *desc_limit)
++{
++	struct ath10k *ar = htt->ar;
++	struct ath10k_hw_params *hw = &ar->hw_params;
++	struct sk_buff *frag_buf, *frag_head = NULL, *prev_frag_buf = NULL;
++	struct htt_rx_in_ord_msdu_desc_ext *ind_desc = *msdu_desc;
++	struct htt_rx_desc *rxd;
++	u64 paddr;
++	int amsdu_len, take;
++	unsigned int frag_total = 0;
++	u8 last_frag;
++
++	if (unlikely(ind_desc >= desc_limit)) {
++		kfree_skb(msdu);
++		return -EINVAL;
++	}
++
++	amsdu_len = __le16_to_cpu(ind_desc->msdu_len);
++	rxd = HTT_RX_BUF_TO_RX_DESC(hw, msdu->data);
++	trace_ath10k_htt_rx_desc(ar, rxd, hw->rx_desc_ops->rx_desc_size);
++
++	skb_put(msdu, hw->rx_desc_ops->rx_desc_size);
++	skb_pull(msdu, hw->rx_desc_ops->rx_desc_size);
++	take = min_t(int, amsdu_len, ath10k_htt_rx_msdu_size(hw));
++	skb_put(msdu, take);
++	amsdu_len -= take;
++
++	if (amsdu_len <= 0)
++		return 0;
++
++	last_frag = ind_desc->reserved & 0x1;
++	if (last_frag) {
++		ath10k_warn(ar, "invalid amsdu len %u, left %d",
++			    __le16_to_cpu(ind_desc->msdu_len), amsdu_len);
++		return 0;
++	}
++
++	while (amsdu_len > 0) {
++		if (ind_desc + 1 >= desc_limit) {
++			ath10k_warn(ar, "amsdu fragment exceeds descriptor budget\n");
++			goto err_free;
++		}
++		ind_desc++;
++		paddr = __le64_to_cpu(ind_desc->msdu_paddr);
++		frag_buf = ath10k_htt_rx_pop_paddr(htt, paddr);
++		if (!frag_buf) {
++			ath10k_warn(ar, "failed to pop amsdu frag paddr: 0x%llx",
++				    paddr);
++			goto err_free;
++		}
++		take = min_t(int, amsdu_len, HTT_RX_BUF_SIZE);
++		skb_put(frag_buf, take);
++		frag_buf->next = NULL;
++		if (!frag_head)
++			frag_head = frag_buf;
++		else
++			prev_frag_buf->next = frag_buf;
++		prev_frag_buf = frag_buf;
++		frag_total += take;
++		amsdu_len -= take;
++		last_frag = ind_desc->reserved & 0x1;
++		if (amsdu_len <= 0)
++			break;
++		if (last_frag) {
++			ath10k_warn(ar, "invalid amsdu len %u, left %d",
++				    __le16_to_cpu(ind_desc->msdu_len),
++				    amsdu_len);
++			break;
++		}
++	}
++
++	prev_frag_buf->next = NULL;
++	skb_shinfo(msdu)->frag_list = frag_head;
++	msdu->data_len = frag_total;
++	msdu->len += frag_total;
++	*msdu_desc = ind_desc;
++	return 0;
++
++err_free:
++	if (frag_head)
++		kfree_skb_list(frag_head);
++	kfree_skb(msdu);
++	return -EINVAL;
++}
++
+ static int ath10k_htt_rx_pop_paddr32_list(struct ath10k_htt *htt,
+ 					  struct htt_rx_in_ord_ind *ev,
+-					  struct sk_buff_head *list)
++					  struct sk_buff_head *list,
++					  size_t desc_count)
+ {
+ 	struct ath10k *ar = htt->ar;
+ 	struct ath10k_hw_params *hw = &ar->hw_params;
+ 	struct htt_rx_in_ord_msdu_desc *msdu_desc = ev->msdu_descs32;
++	struct htt_rx_in_ord_msdu_desc *desc_end = msdu_desc + desc_count;
+ 	struct htt_rx_desc *rxd;
+ 	struct rx_attention *rxd_attention;
+ 	struct sk_buff *msdu;
++	bool fragfix = READ_ONCE(ath10k_awdl_rx_fragfix);
+ 	int msdu_count, ret;
+ 	bool is_offload;
+ 	u32 paddr;
+@@ -673,6 +854,11 @@ static int ath10k_htt_rx_pop_paddr32_list(struct ath10k_htt *htt,
+ 	is_offload = !!(ev->info & HTT_RX_IN_ORD_IND_INFO_OFFLOAD_MASK);
+ 
+ 	while (msdu_count--) {
++		if (fragfix && msdu_desc >= desc_end) {
++			ath10k_warn(ar, "in order rx indication truncated\n");
++			__skb_queue_purge(list);
++			return -EINVAL;
++		}
+ 		paddr = __le32_to_cpu(msdu_desc->msdu_paddr);
+ 
+ 		msdu = ath10k_htt_rx_pop_paddr(htt, paddr);
+@@ -682,8 +868,23 @@ static int ath10k_htt_rx_pop_paddr32_list(struct ath10k_htt *htt,
+ 		}
+ 
+ 		if (!is_offload && ar->monitor_arvif) {
+-			ret = ath10k_htt_rx_handle_amsdu_mon_32(htt, msdu,
+-								&msdu_desc);
++			if (fragfix) {
++				size_t desc_left = desc_end - msdu_desc;
++				struct htt_rx_in_ord_msdu_desc *limit;
++
++				if (desc_left <= (size_t)msdu_count) {
++					ath10k_warn(ar, "in order rx descriptor budget too small\n");
++					kfree_skb(msdu);
++					__skb_queue_purge(list);
++					return -EINVAL;
++				}
++				limit = msdu_desc + (desc_left - msdu_count);
++				ret = ath10k_htt_rx_amsdu_mon_32_fix(htt, msdu,
++								     &msdu_desc, limit);
++			} else {
++				ret = ath10k_htt_rx_handle_amsdu_mon_32(htt, msdu,
++									&msdu_desc);
++			}
+ 			if (ret) {
+ 				__skb_queue_purge(list);
+ 				return ret;
+@@ -721,14 +922,17 @@ static int ath10k_htt_rx_pop_paddr32_list(struct ath10k_htt *htt,
+ 
+ static int ath10k_htt_rx_pop_paddr64_list(struct ath10k_htt *htt,
+ 					  struct htt_rx_in_ord_ind *ev,
+-					  struct sk_buff_head *list)
++					  struct sk_buff_head *list,
++					  size_t desc_count)
+ {
+ 	struct ath10k *ar = htt->ar;
+ 	struct ath10k_hw_params *hw = &ar->hw_params;
+ 	struct htt_rx_in_ord_msdu_desc_ext *msdu_desc = ev->msdu_descs64;
++	struct htt_rx_in_ord_msdu_desc_ext *desc_end = msdu_desc + desc_count;
+ 	struct htt_rx_desc *rxd;
+ 	struct rx_attention *rxd_attention;
+ 	struct sk_buff *msdu;
++	bool fragfix = READ_ONCE(ath10k_awdl_rx_fragfix);
+ 	int msdu_count, ret;
+ 	bool is_offload;
+ 	u64 paddr;
+@@ -739,6 +943,11 @@ static int ath10k_htt_rx_pop_paddr64_list(struct ath10k_htt *htt,
+ 	is_offload = !!(ev->info & HTT_RX_IN_ORD_IND_INFO_OFFLOAD_MASK);
+ 
+ 	while (msdu_count--) {
++		if (fragfix && msdu_desc >= desc_end) {
++			ath10k_warn(ar, "in order rx indication truncated\n");
++			__skb_queue_purge(list);
++			return -EINVAL;
++		}
+ 		paddr = __le64_to_cpu(msdu_desc->msdu_paddr);
+ 		msdu = ath10k_htt_rx_pop_paddr(htt, paddr);
+ 		if (!msdu) {
+@@ -747,8 +956,23 @@ static int ath10k_htt_rx_pop_paddr64_list(struct ath10k_htt *htt,
+ 		}
+ 
+ 		if (!is_offload && ar->monitor_arvif) {
+-			ret = ath10k_htt_rx_handle_amsdu_mon_64(htt, msdu,
+-								&msdu_desc);
++			if (fragfix) {
++				size_t desc_left = desc_end - msdu_desc;
++				struct htt_rx_in_ord_msdu_desc_ext *limit;
++
++				if (desc_left <= (size_t)msdu_count) {
++					ath10k_warn(ar, "in order rx descriptor budget too small\n");
++					kfree_skb(msdu);
++					__skb_queue_purge(list);
++					return -EINVAL;
++				}
++				limit = msdu_desc + (desc_left - msdu_count);
++				ret = ath10k_htt_rx_amsdu_mon_64_fix(htt, msdu,
++								     &msdu_desc, limit);
++			} else {
++				ret = ath10k_htt_rx_handle_amsdu_mon_64(htt, msdu,
++									&msdu_desc);
++			}
+ 			if (ret) {
+ 				__skb_queue_purge(list);
+ 				return ret;
+@@ -1479,7 +1703,8 @@ static void ath10k_htt_rx_h_undecap_raw(struct ath10k *ar,
+ 	if (WARN_ON_ONCE(!(is_first && is_last) && !msdu_limit_err))
+ 		return;
+ 
+-	skb_trim(msdu, msdu->len - FCS_LEN);
++	if (msdu->len >= FCS_LEN)
++		pskb_trim(msdu, msdu->len - FCS_LEN);
+ 
+ 	/* Push original 80211 header */
+ 	if (unlikely(msdu_limit_err)) {
+@@ -1518,28 +1743,28 @@ static void ath10k_htt_rx_h_undecap_raw(struct ath10k *ar,
+ 
+ 	/* Tail */
+ 	if (status->flag & RX_FLAG_IV_STRIPPED) {
+-		skb_trim(msdu, msdu->len -
+-			 ath10k_htt_rx_crypto_mic_len(ar, enctype));
++		pskb_trim(msdu, msdu->len -
++			  ath10k_htt_rx_crypto_mic_len(ar, enctype));
+ 
+-		skb_trim(msdu, msdu->len -
+-			 ath10k_htt_rx_crypto_icv_len(ar, enctype));
++		pskb_trim(msdu, msdu->len -
++			  ath10k_htt_rx_crypto_icv_len(ar, enctype));
+ 	} else {
+ 		/* MIC */
+ 		if (status->flag & RX_FLAG_MIC_STRIPPED)
+-			skb_trim(msdu, msdu->len -
+-				 ath10k_htt_rx_crypto_mic_len(ar, enctype));
++			pskb_trim(msdu, msdu->len -
++				  ath10k_htt_rx_crypto_mic_len(ar, enctype));
+ 
+ 		/* ICV */
+ 		if (status->flag & RX_FLAG_ICV_STRIPPED)
+-			skb_trim(msdu, msdu->len -
+-				 ath10k_htt_rx_crypto_icv_len(ar, enctype));
++			pskb_trim(msdu, msdu->len -
++				  ath10k_htt_rx_crypto_icv_len(ar, enctype));
+ 	}
+ 
+ 	/* MMIC */
+ 	if ((status->flag & RX_FLAG_MMIC_STRIPPED) &&
+ 	    !ieee80211_has_morefrags(hdr->frame_control) &&
+ 	    enctype == HTT_RX_MPDU_ENCRYPT_TKIP_WPA)
+-		skb_trim(msdu, msdu->len - MICHAEL_MIC_LEN);
++		pskb_trim(msdu, msdu->len - MICHAEL_MIC_LEN);
+ 
+ 	/* Head */
+ 	if (status->flag & RX_FLAG_IV_STRIPPED) {
+@@ -3324,12 +3549,24 @@ static int ath10k_htt_rx_in_ord_ind(struct ath10k *ar, struct sk_buff *skb)
+ 	 *
+ 	 * It can also continue a previous A-MSDU.
+ 	 */
+-	if (ar->hw_params.target_64bit)
+-		ret = ath10k_htt_rx_pop_paddr64_list(htt, &resp->rx_in_ord_ind,
+-						     &htt->rx_in_ord_split);
+-	else
+-		ret = ath10k_htt_rx_pop_paddr32_list(htt, &resp->rx_in_ord_ind,
+-						     &htt->rx_in_ord_split);
++	{
++		size_t desc_size = ar->hw_params.target_64bit ?
++			sizeof(*resp->rx_in_ord_ind.msdu_descs64) :
++			sizeof(*resp->rx_in_ord_ind.msdu_descs32);
++		size_t desc_count = READ_ONCE(ath10k_awdl_rx_fragfix) ?
++			skb->len / desc_size : 0;
++
++		if (ar->hw_params.target_64bit)
++			ret = ath10k_htt_rx_pop_paddr64_list(htt,
++							     &resp->rx_in_ord_ind,
++							     &htt->rx_in_ord_split,
++							     desc_count);
++		else
++			ret = ath10k_htt_rx_pop_paddr32_list(htt,
++							     &resp->rx_in_ord_ind,
++							     &htt->rx_in_ord_split,
++							     desc_count);
++	}
+ 
+ 	if (ret < 0) {
+ 		ath10k_warn(ar, "failed to pop paddr list: %d\n", ret);
+diff --git a/drivers/net/wireless/ath/ath10k/htt_tx.c b/drivers/net/wireless/ath/ath10k/htt_tx.c
+index efaea150025b..2c3377a99e83 100644
+--- a/drivers/net/wireless/ath/ath10k/htt_tx.c
++++ b/drivers/net/wireless/ath/ath10k/htt_tx.c
+@@ -1154,7 +1154,9 @@ static u8 ath10k_htt_tx_get_vdev_id(struct ath10k *ar, struct sk_buff *skb)
+ 	struct ath10k_skb_cb *cb = ATH10K_SKB_CB(skb);
+ 	struct ath10k_vif *arvif;
+ 
+-	if (info->flags & IEEE80211_TX_CTL_TX_OFFCHAN) {
++	if ((cb->flags & ATH10K_SKB_F_AWDL) && ar->awdl_vdev_started) {
++		return ar->awdl_vdev_id;
++	} else if (info->flags & IEEE80211_TX_CTL_TX_OFFCHAN) {
+ 		return ar->scan.vdev_id;
+ 	} else if (cb->vif) {
+ 		arvif = (void *)cb->vif->drv_priv;
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 8e604697d6c2..d5f84363abde 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -324,6 +324,11 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
+ 	if (ret)
+ 		return ret;
+ 
++	/* WCN3990 firmware does not send HTT security indication on pairwise key removal */
++	if (QCA_REV_WCN3990(ar) && cmd == DISABLE_KEY &&
++	    !(flags & WMI_KEY_GROUP))
++		return 0;
++
+ 	time_left = wait_for_completion_timeout(&ar->install_key_done, 3 * HZ);
+ 	if (time_left == 0)
+ 		return -ETIMEDOUT;
+@@ -712,24 +717,28 @@ ath10k_mac_get_any_chandef_iter(struct ieee80211_hw *hw,
+ 	*def = &conf->def;
+ }
+ 
+-static void ath10k_wait_for_peer_delete_done(struct ath10k *ar, u32 vdev_id,
+-					     const u8 *addr)
++static int ath10k_wait_for_peer_delete_done(struct ath10k *ar, u32 vdev_id,
++					    const u8 *addr)
+ {
+ 	unsigned long time_left;
+ 	int ret;
+ 
+-	if (test_bit(WMI_SERVICE_SYNC_DELETE_CMDS, ar->wmi.svc_map)) {
+-		ret = ath10k_wait_for_peer_deleted(ar, vdev_id, addr);
+-		if (ret) {
+-			ath10k_warn(ar, "failed wait for peer deleted");
+-			return;
+-		}
++	if (!test_bit(WMI_SERVICE_SYNC_DELETE_CMDS, ar->wmi.svc_map))
++		return 0;
+ 
+-		time_left = wait_for_completion_timeout(&ar->peer_delete_done,
+-							5 * HZ);
+-		if (!time_left)
+-			ath10k_warn(ar, "Timeout in receiving peer delete response\n");
++	ret = ath10k_wait_for_peer_deleted(ar, vdev_id, addr);
++	if (ret) {
++		ath10k_warn(ar, "failed wait for peer deleted");
++		return ret;
++	}
++
++	time_left = wait_for_completion_timeout(&ar->peer_delete_done, 5 * HZ);
++	if (!time_left) {
++		ath10k_warn(ar, "Timeout in receiving peer delete response\n");
++		return -ETIMEDOUT;
+ 	}
++
++	return 0;
+ }
+ 
+ static int ath10k_peer_create(struct ath10k *ar,
+@@ -868,6 +877,116 @@ static int ath10k_peer_delete(struct ath10k *ar, u32 vdev_id, const u8 *addr)
+ 	return 0;
+ }
+ 
++static bool ath10k_awdl_monitor_self_peer(struct ath10k *ar, u32 vdev_type)
++{
++	return vdev_type == WMI_VDEV_TYPE_MONITOR &&
++	       ath10k_awdl_inject && QCA_REV_WCN3990(ar);
++}
++
++static void ath10k_peer_cleanup(struct ath10k *ar, u32 vdev_id);
++static void ath10k_mac_txq_unref(struct ath10k *ar, struct ieee80211_txq *txq);
++static void ath10k_mac_vif_tx_unlock_all(struct ath10k_vif *arvif);
++
++static void ath10k_awdl_recover(struct ath10k *ar)
++{
++	if (ar->awdl_recover_pending ||
++	    ar->state != ATH10K_STATE_ON ||
++	    test_bit(ATH10K_FLAG_CRASH_FLUSH, &ar->dev_flags))
++		return;
++
++	ar->awdl_recover_pending = true;
++	ath10k_core_start_recovery(ar);
++}
++
++static void ath10k_awdl_monitor_peer_cleanup(struct ath10k *ar,
++					     struct ath10k_vif *arvif)
++{
++	bool had_peer;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	spin_lock_bh(&ar->data_lock);
++	had_peer = ath10k_peer_find(ar, arvif->vdev_id,
++				    arvif->awdl_self_peer_addr) != NULL;
++	spin_unlock_bh(&ar->data_lock);
++
++	ath10k_peer_cleanup(ar, arvif->vdev_id);
++
++	if (!had_peer) {
++		spin_lock_bh(&ar->data_lock);
++		if (ar->num_peers)
++			ar->num_peers--;
++		spin_unlock_bh(&ar->data_lock);
++	}
++}
++
++struct ath10k_awdl_vif_iter {
++	struct ieee80211_vif *skip;
++	int count;
++};
++
++static void ath10k_awdl_active_vif_iter(void *data, u8 *mac,
++					struct ieee80211_vif *vif)
++{
++	struct ath10k_awdl_vif_iter *iter = data;
++
++	if (vif != iter->skip)
++		iter->count++;
++}
++
++static bool ath10k_awdl_other_vif_running(struct ath10k *ar,
++					  struct ieee80211_vif *vif)
++{
++	struct ath10k_awdl_vif_iter iter = {
++		.skip = vif,
++	};
++
++	ieee80211_iterate_active_interfaces_atomic(ar->hw, 0,
++						   ath10k_awdl_active_vif_iter,
++						   &iter);
++	return iter.count > 0;
++}
++
++static void ath10k_awdl_monitor_cleanup(struct ath10k *ar,
++					struct ath10k_vif *arvif)
++{
++	struct ieee80211_vif *vif = arvif->vif;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (arvif->awdl_self_peer) {
++		ath10k_awdl_monitor_peer_cleanup(ar, arvif);
++		arvif->awdl_self_peer = false;
++	}
++
++	spin_lock_bh(&ar->data_lock);
++	if (ar->monitor_arvif == arvif)
++		ar->monitor_arvif = NULL;
++	list_del(&arvif->list);
++	spin_unlock_bh(&ar->data_lock);
++
++	ar->free_vdev_map |= 1ULL << arvif->vdev_id;
++	ar->monitor_started = false;
++	ar->skip_pdev_suspend = true;
++
++	spin_lock_bh(&ar->htt.tx_lock);
++	ath10k_mac_vif_tx_unlock_all(arvif);
++	spin_unlock_bh(&ar->htt.tx_lock);
++	ath10k_mac_txq_unref(ar, vif->txq);
++}
++
++static void ath10k_awdl_monitor_peer_addr(struct ath10k *ar, u8 *addr)
++{
++	ether_addr_copy(addr, ar->mac_addr);
++	/*
++	 * Local unicast address distinct from ar->mac_addr (normal wlan0)
++	 * and from the hidden STA vdev address, which toggles bit 2:
++	 * (mac_addr[0] | 0x02) ^ 0x04. Toggling bit 3 instead guarantees
++	 * both first bytes differ.
++	 */
++	addr[0] = (addr[0] | 0x02) ^ 0x08;
++}
++
+ static void ath10k_peer_map_cleanup(struct ath10k *ar, struct ath10k_peer *peer)
+ {
+ 	int peer_id, i;
+@@ -1051,6 +1170,15 @@ static inline int ath10k_vdev_delete_sync(struct ath10k *ar)
+ 	return 0;
+ }
+ 
++static const u8 *
++ath10k_monitor_vdev_addr(struct ath10k *ar, const u8 *default_addr)
++{
++	if (ar->monitor_arvif && ar->monitor_arvif->awdl_self_peer)
++		return ar->monitor_arvif->awdl_self_peer_addr;
++
++	return default_addr;
++}
++
+ static int ath10k_monitor_vdev_start(struct ath10k *ar, int vdev_id)
+ {
+ 	struct cfg80211_chan_def *chandef = NULL;
+@@ -1102,7 +1230,8 @@ static int ath10k_monitor_vdev_start(struct ath10k *ar, int vdev_id)
+ 		return ret;
+ 	}
+ 
+-	ret = ath10k_wmi_vdev_up(ar, vdev_id, 0, ar->mac_addr);
++	ret = ath10k_wmi_vdev_up(ar, vdev_id, 0,
++				 ath10k_monitor_vdev_addr(ar, ar->mac_addr));
+ 	if (ret) {
+ 		ath10k_warn(ar, "failed to put up monitor vdev %i: %d\n",
+ 			    vdev_id, ret);
+@@ -1169,8 +1298,8 @@ static int ath10k_monitor_vdev_create(struct ath10k *ar)
+ 	ar->monitor_vdev_id = bit;
+ 
+ 	ret = ath10k_wmi_vdev_create(ar, ar->monitor_vdev_id,
+-				     WMI_VDEV_TYPE_MONITOR,
+-				     0, ar->mac_addr);
++				     WMI_VDEV_TYPE_MONITOR, 0,
++				     ath10k_monitor_vdev_addr(ar, ar->mac_addr));
+ 	if (ret) {
+ 		ath10k_warn(ar, "failed to request monitor vdev %i creation: %d\n",
+ 			    ar->monitor_vdev_id, ret);
+@@ -1204,6 +1333,174 @@ static int ath10k_monitor_vdev_delete(struct ath10k *ar)
+ 	return ret;
+ }
+ 
++static void ath10k_awdl_purge_mgmt_queue(struct ath10k *ar)
++{
++	struct sk_buff_head keep;
++	struct sk_buff *skb;
++
++	skb_queue_head_init(&keep);
++	while ((skb = skb_dequeue(&ar->wmi_mgmt_tx_queue))) {
++		if (ATH10K_SKB_CB(skb)->flags & ATH10K_SKB_F_AWDL)
++			ieee80211_free_txskb(ar->hw, skb);
++		else
++			skb_queue_tail(&keep, skb);
++	}
++	while ((skb = skb_dequeue(&keep)))
++		skb_queue_tail(&ar->wmi_mgmt_tx_queue, skb);
++}
++
++static void ath10k_awdl_flush_tx(struct ath10k *ar)
++{
++	int pending;
++
++	if (!QCA_REV_WCN3990(ar))
++		return;
++	if (!READ_ONCE(ath10k_awdl_inject) &&
++	    !atomic_read(&ar->wmi.awdl_pending)) {
++		ath10k_htc_awdl_defer_drain(ar);
++		return;
++	}
++
++	set_bit(ATH10K_FLAG_AWDL_TX_STOP, &ar->dev_flags);
++
++	ath10k_awdl_purge_mgmt_queue(ar);
++	cancel_work_sync(&ar->wmi_mgmt_tx_work);
++	ath10k_awdl_purge_mgmt_queue(ar);
++	if (!test_bit(ATH10K_FLAG_CRASH_FLUSH, &ar->dev_flags) &&
++	    !skb_queue_empty(&ar->wmi_mgmt_tx_queue))
++		ieee80211_queue_work(ar->hw, &ar->wmi_mgmt_tx_work);
++
++	if (ar->state != ATH10K_STATE_ON ||
++	    test_bit(ATH10K_FLAG_CRASH_FLUSH, &ar->dev_flags))
++		goto drain;
++
++	if (!wait_event_timeout(ar->wmi.awdl_idle_wq,
++				atomic_read(&ar->wmi.awdl_pending) == 0,
++				msecs_to_jiffies(1000))) {
++		pending = atomic_read(&ar->wmi.awdl_pending);
++		if (pending)
++			ath10k_warn(ar, "awdl flush: %d management frame(s) still pending\n",
++				    pending);
++	}
++drain:
++	ath10k_htc_awdl_defer_drain(ar);
++}
++
++static int ath10k_awdl_vdev_start(struct ath10k *ar)
++{
++	u8 addr[ETH_ALEN];
++	int bit, ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (!ath10k_awdl_inject)
++		return 0;
++
++	clear_bit(ATH10K_FLAG_AWDL_TX_STOP, &ar->dev_flags);
++
++	if (ar->awdl_vdev_started)
++		return 0;
++
++	if (ar->free_vdev_map == 0) {
++		ath10k_warn(ar, "failed to find free vdev id for awdl vdev\n");
++		return -ENOMEM;
++	}
++
++	bit = __ffs64(ar->free_vdev_map);
++
++	ether_addr_copy(addr, ar->mac_addr);
++	addr[0] |= 0x02;
++	addr[0] ^= 0x04;
++
++	ret = ath10k_wmi_vdev_create(ar, bit, WMI_VDEV_TYPE_STA, 0, addr);
++	if (ret) {
++		ath10k_warn(ar, "failed to request awdl vdev %i creation: %d\n",
++			    bit, ret);
++		return ret;
++	}
++
++	/* Match qcacld CrossPair: create the STA self-peer right after
++	 * VDEV_CREATE, without VDEV_START/VDEV_UP. This gives WCN3990 a
++	 * firmware peer for the hidden AWDL TX vdev without the firmware
++	 * assert seen when starting/upping the hidden vdev before peer add.
++	 */
++	ret = ath10k_wmi_peer_create(ar, bit, addr, WMI_PEER_TYPE_DEFAULT);
++	if (ret) {
++		ath10k_warn(ar, "failed to create awdl vdev %i self-peer: %d\n",
++			    bit, ret);
++		ath10k_wmi_vdev_delete(ar, bit);
++		return ret;
++	}
++
++	ar->free_vdev_map &= ~(1LL << bit);
++	ar->awdl_vdev_id = bit;
++	ar->awdl_vdev_started = true;
++
++	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac awdl hidden sta vdev %i created\n",
++		   bit);
++	return 0;
++}
++
++static int ath10k_awdl_vdev_stop(struct ath10k *ar)
++{
++	u8 addr[ETH_ALEN];
++	int vdev_id = ar->awdl_vdev_id;
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (!ar->awdl_vdev_started)
++		return 0;
++
++	ath10k_awdl_flush_tx(ar);
++
++	ether_addr_copy(addr, ar->mac_addr);
++	addr[0] |= 0x02;
++	addr[0] ^= 0x04;
++
++	reinit_completion(&ar->peer_delete_done);
++	ret = ath10k_wmi_peer_delete(ar, vdev_id, addr);
++	if (ret) {
++		ath10k_warn(ar, "failed to request awdl vdev %i self-peer removal: %d\n",
++			    vdev_id, ret);
++		goto recover;
++	}
++
++	ret = ath10k_wait_for_peer_delete_done(ar, vdev_id, addr);
++	if (ret)
++		goto recover;
++
++	reinit_completion(&ar->vdev_delete_done);
++
++	ret = ath10k_wmi_vdev_delete(ar, vdev_id);
++	if (ret) {
++		ath10k_warn(ar, "failed to request wmi awdl vdev %i removal: %d\n",
++			    vdev_id, ret);
++		goto recover;
++	}
++
++	ret = ath10k_vdev_delete_sync(ar);
++	if (ret) {
++		ath10k_warn(ar, "failed to synchronize awdl vdev %i removal: %d\n",
++			    vdev_id, ret);
++		goto recover;
++	}
++
++	ar->free_vdev_map |= 1LL << vdev_id;
++	ar->awdl_vdev_started = false;
++	ar->awdl_vdev_id = -1;
++
++	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac awdl vdev %i stopped\n", vdev_id);
++	return 0;
++
++recover:
++	/* Keep the vdev id reserved; recovery will reset the vdev map. */
++	ar->awdl_vdev_started = false;
++	ar->awdl_vdev_id = -1;
++	ath10k_awdl_recover(ar);
++	return ret;
++}
++
+ static int ath10k_monitor_start(struct ath10k *ar)
+ {
+ 	int ret;
+@@ -1223,6 +1520,12 @@ static int ath10k_monitor_start(struct ath10k *ar)
+ 		return ret;
+ 	}
+ 
++	if (ath10k_awdl_inject) {
++		ret = ath10k_awdl_vdev_start(ar);
++		if (ret)
++			ath10k_warn(ar, "failed to start awdl vdev: %d\n", ret);
++	}
++
+ 	ar->monitor_started = true;
+ 	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac monitor started\n");
+ 
+@@ -1235,6 +1538,19 @@ static int ath10k_monitor_stop(struct ath10k *ar)
+ 
+ 	lockdep_assert_held(&ar->conf_mutex);
+ 
++	if (ar->awdl_vdev_started) {
++		ret = ath10k_awdl_vdev_stop(ar);
++		if (ret) {
++			ar->monitor_started = false;
++			return ret;
++		}
++	}
++
++	if (ar->awdl_recover_pending) {
++		ar->monitor_started = false;
++		return -EIO;
++	}
++
+ 	ret = ath10k_monitor_vdev_stop(ar);
+ 	if (ret) {
+ 		ath10k_warn(ar, "failed to stop monitor vdev: %d\n", ret);
+@@ -2254,8 +2570,9 @@ static void ath10k_peer_assoc_h_crypto(struct ath10k *ar,
+ 	}
+ 
+ 	if (sta->mfp &&
+-	    test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT,
+-		     ar->running_fw->fw_file.fw_features)) {
++	    (test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT,
++		      ar->running_fw->fw_file.fw_features) ||
++	     QCA_REV_WCN3990(ar))) {
+ 		arg->peer_flags |= ar->wmi.peer_flags->pmf;
+ 	}
+ }
+@@ -3747,6 +4064,9 @@ ath10k_mac_tx_h_get_txmode(struct ath10k *ar,
+ 	if (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)
+ 		return ATH10K_HW_TXRX_ETHERNET;
+ 
++	if (skb_cb->flags & ATH10K_SKB_F_AWDL)
++		return ATH10K_HW_TXRX_MGMT;
++
+ 	if (!vif || vif->type == NL80211_IFTYPE_MONITOR)
+ 		return ATH10K_HW_TXRX_RAW;
+ 
+@@ -3873,7 +4193,12 @@ static void ath10k_tx_h_add_p2p_noa_ie(struct ath10k *ar,
+ 				       struct sk_buff *skb)
+ {
+ 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+-	struct ath10k_vif *arvif = (void *)vif->drv_priv;
++	struct ath10k_vif *arvif;
++
++	if (!vif)
++		return;
++
++	arvif = (void *)vif->drv_priv;
+ 
+ 	/* This is case only for P2P_GO */
+ 	if (vif->type != NL80211_IFTYPE_AP || !vif->p2p)
+@@ -3901,7 +4226,7 @@ static void ath10k_mac_tx_h_fill_cb(struct ath10k *ar,
+ 	const struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+ 	bool is_data = ieee80211_is_data(hdr->frame_control) ||
+ 			ieee80211_is_data_qos(hdr->frame_control);
+-	struct ath10k_vif *arvif = (void *)vif->drv_priv;
++	struct ath10k_vif *arvif = vif ? (void *)vif->drv_priv : NULL;
+ 	struct ath10k_sta *arsta;
+ 	u8 tid, *qos_ctl;
+ 	bool noack = false;
+@@ -3924,7 +4249,7 @@ static void ath10k_mac_tx_h_fill_cb(struct ath10k *ar,
+ 		qos_ctl = ieee80211_get_qos_ctl(hdr);
+ 		tid = (*qos_ctl) & IEEE80211_QOS_CTL_TID_MASK;
+ 
+-		if (arvif->noack[tid] == WMI_PEER_TID_CONFIG_NOACK)
++		if (arvif && arvif->noack[tid] == WMI_PEER_TID_CONFIG_NOACK)
+ 			noack = true;
+ 
+ 		if (sta) {
+@@ -3996,6 +4321,18 @@ ath10k_mac_tx_h_get_txpath(struct ath10k *ar,
+ 			   struct sk_buff *skb,
+ 			   enum ath10k_hw_txrx_mode txmode)
+ {
++	const struct ath10k_skb_cb *skb_cb = ATH10K_SKB_CB(skb);
++
++	if (skb_cb->flags & ATH10K_SKB_F_AWDL) {
++		if (test_bit(ATH10K_FW_FEATURE_HAS_WMI_MGMT_TX,
++			     ar->running_fw->fw_file.fw_features) ||
++		    test_bit(ATH10K_FW_FEATURE_MGMT_TX_BY_REF,
++			     ar->running_fw->fw_file.fw_features) ||
++		    test_bit(WMI_SERVICE_MGMT_TX_WMI, ar->wmi.svc_map))
++			return ATH10K_MAC_TX_WMI_MGMT;
++		return ATH10K_MAC_TX_HTT;
++	}
++
+ 	switch (txmode) {
+ 	case ATH10K_HW_TXRX_RAW:
+ 	case ATH10K_HW_TXRX_NATIVE_WIFI:
+@@ -4070,9 +4407,12 @@ static int ath10k_mac_tx(struct ath10k *ar,
+ 	switch (txmode) {
+ 	case ATH10K_HW_TXRX_MGMT:
+ 	case ATH10K_HW_TXRX_NATIVE_WIFI:
+-		ath10k_tx_h_nwifi(hw, skb);
+-		ath10k_tx_h_add_p2p_noa_ie(ar, vif, skb);
+-		ath10k_tx_h_seq_no(vif, skb);
++		if (!(skb_cb->flags & ATH10K_SKB_F_AWDL)) {
++			ath10k_tx_h_nwifi(hw, skb);
++			ath10k_tx_h_add_p2p_noa_ie(ar, vif, skb);
++			if (vif)
++				ath10k_tx_h_seq_no(vif, skb);
++		}
+ 		break;
+ 	case ATH10K_HW_TXRX_ETHERNET:
+ 		/* Convert 802.11->802.3 header only if the frame was earlier
+@@ -4242,6 +4582,7 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
+ 	struct ath10k *ar = container_of(work, struct ath10k, wmi_mgmt_tx_work);
+ 	struct sk_buff *skb;
+ 	dma_addr_t paddr;
++	bool is_awdl;
+ 	int ret;
+ 
+ 	for (;;) {
+@@ -4249,24 +4590,57 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
+ 		if (!skb)
+ 			break;
+ 
++		is_awdl = !!(ATH10K_SKB_CB(skb)->flags & ATH10K_SKB_F_AWDL);
++		if (is_awdl) {
++			if (test_bit(ATH10K_FLAG_AWDL_TX_STOP, &ar->dev_flags) ||
++			    !READ_ONCE(ath10k_awdl_inject) ||
++			    !READ_ONCE(ar->awdl_vdev_started)) {
++				ieee80211_free_txskb(ar->hw, skb);
++				continue;
++			}
++			if (skb->len > ATH10K_AWDL_MAX_FRAME_LEN) {
++				if (net_ratelimit())
++					ath10k_warn(ar, "awdl frame too large: %u > %u, dropping\n",
++						    skb->len,
++						    (unsigned int)ATH10K_AWDL_MAX_FRAME_LEN);
++				ieee80211_free_txskb(ar->hw, skb);
++				continue;
++			}
++			atomic_inc(&ar->wmi.awdl_pending);
++		}
++
+ 		if (test_bit(ATH10K_FW_FEATURE_MGMT_TX_BY_REF,
+ 			     ar->running_fw->fw_file.fw_features)) {
++			if (skb_linearize(skb)) {
++				ieee80211_free_txskb(ar->hw, skb);
++				if (is_awdl)
++					ath10k_awdl_pending_put(ar);
++				continue;
++			}
+ 			paddr = dma_map_single(ar->dev, skb->data,
+ 					       skb->len, DMA_TO_DEVICE);
+ 			if (dma_mapping_error(ar->dev, paddr)) {
+ 				ieee80211_free_txskb(ar->hw, skb);
++				if (is_awdl)
++					ath10k_awdl_pending_put(ar);
+ 				continue;
+ 			}
+ 			ret = ath10k_wmi_mgmt_tx_send(ar, skb, paddr);
+ 			if (ret) {
+ 				ath10k_warn(ar, "failed to transmit management frame by ref via WMI: %d\n",
+ 					    ret);
+-				/* remove this msdu from idr tracking */
++				/* Remove this msdu from idr tracking before
++				 * dropping the pending reference, so a late
++				 * completion cannot find the entry and put
++				 * awdl_pending a second time.
++				 */
+ 				ath10k_wmi_cleanup_mgmt_tx_send(ar, skb);
+ 
+ 				dma_unmap_single(ar->dev, paddr, skb->len,
+ 						 DMA_TO_DEVICE);
+ 				ieee80211_free_txskb(ar->hw, skb);
++				if (is_awdl)
++					ath10k_awdl_pending_put(ar);
+ 			}
+ 		} else {
+ 			ret = ath10k_wmi_mgmt_tx(ar, skb);
+@@ -4275,6 +4649,8 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
+ 					    ret);
+ 				ieee80211_free_txskb(ar->hw, skb);
+ 			}
++			if (is_awdl)
++				ath10k_awdl_pending_put(ar);
+ 		}
+ 	}
+ }
+@@ -4703,6 +5079,24 @@ static void ath10k_mac_op_tx(struct ieee80211_hw *hw,
+ 	airtime = ath10k_mac_update_airtime(ar, txq, skb);
+ 	ath10k_mac_tx_h_fill_cb(ar, vif, txq, sta, skb, airtime);
+ 
++	if (ath10k_awdl_inject && ar->awdl_vdev_started &&
++	    ((info->flags & IEEE80211_TX_CTL_INJECTED) || !vif ||
++	     vif->type == NL80211_IFTYPE_MONITOR)) {
++		struct ath10k_skb_cb *cb = ATH10K_SKB_CB(skb);
++
++		cb->flags |= ATH10K_SKB_F_AWDL | ATH10K_SKB_F_NO_HWCRYPT;
++	}
++
++	if ((ATH10K_SKB_CB(skb)->flags & ATH10K_SKB_F_AWDL) &&
++	    skb->len > ATH10K_AWDL_MAX_FRAME_LEN) {
++		if (net_ratelimit())
++			ath10k_warn(ar, "awdl frame too large: %u > %u, dropping\n",
++				    skb->len,
++				    (unsigned int)ATH10K_AWDL_MAX_FRAME_LEN);
++		ieee80211_free_txskb(ar->hw, skb);
++		return;
++	}
++
+ 	txmode = ath10k_mac_tx_h_get_txmode(ar, vif, sta, skb);
+ 	txpath = ath10k_mac_tx_h_get_txpath(ar, skb, txmode);
+ 	is_htt = (txpath == ATH10K_MAC_TX_HTT ||
+@@ -4792,6 +5186,8 @@ void ath10k_drain_tx(struct ath10k *ar)
+ 	/* make sure rcu-protected mac80211 tx path itself is drained */
+ 	synchronize_net();
+ 
++	ath10k_awdl_flush_tx(ar);
++
+ 	ath10k_offchan_tx_purge(ar);
+ 	ath10k_mgmt_over_wmi_tx_purge(ar);
+ 
+@@ -4810,10 +5206,16 @@ void ath10k_halt(struct ath10k *ar)
+ 	ar->monitor = false;
+ 	ar->monitor_arvif = NULL;
+ 
++	if (ar->awdl_vdev_started)
++		ath10k_awdl_vdev_stop(ar);
++
+ 	if (ar->monitor_started)
+ 		ath10k_monitor_stop(ar);
+ 
+ 	ar->monitor_started = false;
++	ar->awdl_vdev_started = false;
++	ar->awdl_vdev_id = -1;
++	ar->awdl_recover_pending = false;
+ 	ar->tx_paused = 0;
+ 
+ 	ath10k_scan_finish(ar);
+@@ -4901,6 +5303,15 @@ static struct ieee80211_sta_vht_cap ath10k_create_vht_cap(struct ath10k *ar)
+ 	vht_cap.vht_supported = 1;
+ 	vht_cap.cap = ar->vht_cap_info;
+ 
++	/* WCN3990 advertises reserved SUPP_CHAN_WIDTH=2 + EXT_NSS_BW=1 bits
++	 * without VHT160/80+80 support in ath10k, causing silent TX stalls on
++	 * 160 MHz APs. Restrict advertised VHT capabilities to 80 MHz.
++	 */
++	if (QCA_REV_WCN3990(ar))
++		vht_cap.cap &= ~(IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK |
++				 IEEE80211_VHT_CAP_SHORT_GI_160 |
++				 IEEE80211_VHT_CAP_EXT_NSS_BW_MASK);
++
+ 	if (ar->vht_cap_info & (IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE |
+ 				IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE)) {
+ 		val = ath10k_mac_get_vht_cap_bf_sts(ar);
+@@ -5234,6 +5645,15 @@ static int ath10k_start(struct ieee80211_hw *hw)
+ 		goto err_power_down;
+ 	}
+ 
++	ar->awdl_recover_pending = false;
++	ar->skip_pdev_suspend = false;
++	ar->awdl_vdev_started = false;
++	ar->awdl_vdev_id = -1;
++	clear_bit(ATH10K_FLAG_AWDL_TX_STOP, &ar->dev_flags);
++	ar->monitor_arvif = NULL;
++	ar->monitor_started = false;
++	ar->num_peers = 0;
++
+ 	if (ar->sys_cap_info & WMI_TLV_SYS_CAP_INFO_RFKILL) {
+ 		ret = ath10k_mac_rfkill_config(ar);
+ 		if (ret && ret != -EOPNOTSUPP) {
+@@ -5411,7 +5831,7 @@ static void ath10k_stop(struct ieee80211_hw *hw, bool suspend)
+ 			 */
+ 			if (ar->state != ATH10K_STATE_RESTARTING) {
+ 				ath10k_halt(ar);
+-			} else {
++			} else if (!ar->skip_pdev_suspend) {
+ 				/* Suspending here, because when in RESTARTING
+ 				 * state, ath10k_core_stop() skips
+ 				 * ath10k_wait_for_suspend().
+@@ -5560,6 +5980,8 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
+ 	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+ 	struct ath10k_peer *peer;
+ 	enum wmi_sta_powersave_param param;
++	const u8 *vdev_addr;
++	bool awdl_monitor_peer = false;
+ 	int ret = 0;
+ 	u32 value;
+ 	int bit;
+@@ -5651,6 +6073,13 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
+ 		break;
+ 	}
+ 
++	vdev_addr = vif->addr;
++	awdl_monitor_peer = ath10k_awdl_monitor_self_peer(ar, arvif->vdev_type);
++	if (awdl_monitor_peer) {
++		ath10k_awdl_monitor_peer_addr(ar, arvif->awdl_self_peer_addr);
++		vdev_addr = arvif->awdl_self_peer_addr;
++	}
++
+ 	/* Using vdev_id as queue number will make it very easy to do per-vif
+ 	 * tx queue locking. This shouldn't wrap due to interface combinations
+ 	 * but do a modulo for correctness sake and prevent using offchannel tx
+@@ -5720,7 +6149,7 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
+ 		   arvif->beacon_buf ? "single-buf" : "per-skb");
+ 
+ 	ret = ath10k_wmi_vdev_create(ar, arvif->vdev_id, arvif->vdev_type,
+-				     arvif->vdev_subtype, vif->addr);
++				     arvif->vdev_subtype, vdev_addr);
+ 	if (ret) {
+ 		ath10k_warn(ar, "failed to create WMI vdev %i: %d\n",
+ 			    arvif->vdev_id, ret);
+@@ -5775,21 +6204,29 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
+ 	}
+ 
+ 	if (arvif->vdev_type == WMI_VDEV_TYPE_AP ||
+-	    arvif->vdev_type == WMI_VDEV_TYPE_IBSS) {
++	    arvif->vdev_type == WMI_VDEV_TYPE_IBSS ||
++	    awdl_monitor_peer) {
+ 		ret = ath10k_peer_create(ar, vif, NULL, arvif->vdev_id,
+-					 vif->addr, WMI_PEER_TYPE_DEFAULT);
++					 vdev_addr, WMI_PEER_TYPE_DEFAULT);
+ 		if (ret) {
+-			ath10k_warn(ar, "failed to create vdev %i peer for AP/IBSS: %d\n",
+-				    arvif->vdev_id, ret);
++			if (awdl_monitor_peer)
++				ath10k_warn(ar, "failed to create vdev %i self-peer: %d\n",
++					    arvif->vdev_id, ret);
++			else
++				ath10k_warn(ar, "failed to create vdev %i peer for AP/IBSS: %d\n",
++					    arvif->vdev_id, ret);
+ 			goto err_vdev_delete;
+ 		}
+ 
++		if (awdl_monitor_peer)
++			arvif->awdl_self_peer = true;
++
+ 		spin_lock_bh(&ar->data_lock);
+ 
+-		peer = ath10k_peer_find(ar, arvif->vdev_id, vif->addr);
++		peer = ath10k_peer_find(ar, arvif->vdev_id, vdev_addr);
+ 		if (!peer) {
+ 			ath10k_warn(ar, "failed to lookup peer %pM on vdev %i\n",
+-				    vif->addr, arvif->vdev_id);
++				    vdev_addr, arvif->vdev_id);
+ 			spin_unlock_bh(&ar->data_lock);
+ 			ret = -ENOENT;
+ 			goto err_peer_delete;
+@@ -5888,14 +6325,29 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
+ 	return 0;
+ 
+ err_peer_delete:
++	if (ar->monitor_arvif == arvif)
++		ar->monitor_arvif = NULL;
++
+ 	if (arvif->vdev_type == WMI_VDEV_TYPE_AP ||
+ 	    arvif->vdev_type == WMI_VDEV_TYPE_IBSS) {
+ 		ath10k_wmi_peer_delete(ar, arvif->vdev_id, vif->addr);
+ 		ath10k_wait_for_peer_delete_done(ar, arvif->vdev_id,
+ 						 vif->addr);
++	} else if (awdl_monitor_peer) {
++		ath10k_awdl_monitor_cleanup(ar, arvif);
++		if (ath10k_awdl_other_vif_running(ar, vif))
++			ath10k_awdl_recover(ar);
++		goto err;
+ 	}
+ 
+ err_vdev_delete:
++	if (awdl_monitor_peer) {
++		ath10k_awdl_monitor_cleanup(ar, arvif);
++		if (ath10k_awdl_other_vif_running(ar, vif))
++			ath10k_awdl_recover(ar);
++		goto err;
++	}
++
+ 	ath10k_wmi_vdev_delete(ar, arvif->vdev_id);
+ 	ar->free_vdev_map |= 1LL << arvif->vdev_id;
+ 	spin_lock_bh(&ar->data_lock);
+@@ -5932,6 +6384,8 @@ static void ath10k_remove_interface(struct ieee80211_hw *hw,
+ 	struct ath10k *ar = hw->priv;
+ 	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+ 	struct ath10k_peer *peer;
++	const u8 *peer_addr;
++	bool awdl_peer;
+ 	int ret;
+ 	int i;
+ 
+@@ -5940,11 +6394,30 @@ static void ath10k_remove_interface(struct ieee80211_hw *hw,
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
++	awdl_peer = arvif->awdl_self_peer;
++	peer_addr = vif->addr;
++
+ 	ret = ath10k_spectral_vif_stop(arvif);
+ 	if (ret)
+ 		ath10k_warn(ar, "failed to stop spectral for vdev %i: %d\n",
+ 			    arvif->vdev_id, ret);
+ 
++	if (ar->awdl_recover_pending)
++		goto recover;
++
++	if (vif->type == NL80211_IFTYPE_MONITOR && ar->awdl_vdev_started) {
++		ret = ath10k_awdl_vdev_stop(ar);
++		if (ret)
++			goto recover;
++	}
++
++	if (awdl_peer) {
++		ath10k_awdl_monitor_cleanup(ar, arvif);
++		if (ath10k_awdl_other_vif_running(ar, vif))
++			ath10k_awdl_recover(ar);
++		goto out;
++	}
++
+ 	ar->free_vdev_map |= 1LL << arvif->vdev_id;
+ 	spin_lock_bh(&ar->data_lock);
+ 	list_del(&arvif->list);
+@@ -5953,19 +6426,21 @@ static void ath10k_remove_interface(struct ieee80211_hw *hw,
+ 	if (arvif->vdev_type == WMI_VDEV_TYPE_AP ||
+ 	    arvif->vdev_type == WMI_VDEV_TYPE_IBSS) {
+ 		ret = ath10k_wmi_peer_delete(arvif->ar, arvif->vdev_id,
+-					     vif->addr);
++					     peer_addr);
+ 		if (ret)
+ 			ath10k_warn(ar, "failed to submit AP/IBSS self-peer removal on vdev %i: %d\n",
+ 				    arvif->vdev_id, ret);
+ 
+ 		ath10k_wait_for_peer_delete_done(ar, arvif->vdev_id,
+-						 vif->addr);
++						 peer_addr);
+ 		kfree(arvif->u.ap.noa_data);
+ 	}
+ 
+ 	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac vdev %i delete (remove interface)\n",
+ 		   arvif->vdev_id);
+ 
++	reinit_completion(&ar->vdev_delete_done);
++
+ 	ret = ath10k_wmi_vdev_delete(ar, arvif->vdev_id);
+ 	if (ret)
+ 		ath10k_warn(ar, "failed to delete WMI vdev %i: %d\n",
+@@ -5983,7 +6458,7 @@ static void ath10k_remove_interface(struct ieee80211_hw *hw,
+ 	if (arvif->vdev_type == WMI_VDEV_TYPE_AP ||
+ 	    arvif->vdev_type == WMI_VDEV_TYPE_IBSS) {
+ 		ret = ath10k_wait_for_peer_deleted(ar, arvif->vdev_id,
+-						   vif->addr);
++						   peer_addr);
+ 		if (ret)
+ 			ath10k_warn(ar, "failed to remove AP self-peer on vdev %i: %d\n",
+ 				    arvif->vdev_id, ret);
+@@ -6031,6 +6506,20 @@ static void ath10k_remove_interface(struct ieee80211_hw *hw,
+ 	spin_unlock_bh(&ar->htt.tx_lock);
+ 
+ 	ath10k_mac_txq_unref(ar, vif->txq);
++	goto out;
++
++recover:
++	if (awdl_peer) {
++		ath10k_awdl_monitor_cleanup(ar, arvif);
++	} else {
++		spin_lock_bh(&ar->data_lock);
++		list_del(&arvif->list);
++		if (ar->monitor_arvif == arvif)
++			ar->monitor_arvif = NULL;
++		spin_unlock_bh(&ar->data_lock);
++		ath10k_mac_txq_unref(ar, vif->txq);
++	}
++	ath10k_awdl_recover(ar);
+ 
+ out:
+ 	mutex_unlock(&ar->conf_mutex);
+@@ -8171,6 +8660,7 @@ static void ath10k_reconfig_complete(struct ieee80211_hw *hw,
+ 		ieee80211_wake_queues(ar->hw);
+ 
+ 		/* Clear recovery state. */
++		ar->awdl_recover_pending = false;
+ 		complete(&ar->driver_recovery);
+ 		atomic_set(&ar->fail_cont_count, 0);
+ 		atomic_set(&ar->pending_recovery, 0);
+@@ -9019,7 +9509,8 @@ ath10k_mac_op_assign_vif_chanctx(struct ieee80211_hw *hw,
+ 	}
+ 
+ 	if (vif->type == NL80211_IFTYPE_MONITOR) {
+-		ret = ath10k_wmi_vdev_up(ar, arvif->vdev_id, 0, vif->addr);
++		ret = ath10k_wmi_vdev_up(ar, arvif->vdev_id, 0,
++					 ath10k_monitor_vdev_addr(ar, vif->addr));
+ 		if (ret) {
+ 			ath10k_warn(ar, "failed to up monitor vdev %i: %d\n",
+ 				    arvif->vdev_id, ret);
+@@ -9027,6 +9518,13 @@ ath10k_mac_op_assign_vif_chanctx(struct ieee80211_hw *hw,
+ 		}
+ 
+ 		arvif->is_up = true;
++
++		if (ath10k_awdl_inject) {
++			ret = ath10k_awdl_vdev_start(ar);
++			if (ret)
++				ath10k_warn(ar, "failed to start awdl vdev: %d\n",
++					    ret);
++		}
+ 	}
+ 
+ 	if (ath10k_mac_can_set_cts_prot(arvif)) {
+@@ -9081,6 +9579,23 @@ ath10k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
+ 	if (vif->type == NL80211_IFTYPE_MONITOR) {
+ 		WARN_ON(!arvif->is_up);
+ 
++		if (ar->awdl_vdev_started) {
++			ret = ath10k_awdl_vdev_stop(ar);
++			if (ret) {
++				arvif->is_up = false;
++				arvif->is_started = false;
++				mutex_unlock(&ar->conf_mutex);
++				return;
++			}
++		}
++
++		if (ar->awdl_recover_pending) {
++			arvif->is_up = false;
++			arvif->is_started = false;
++			mutex_unlock(&ar->conf_mutex);
++			return;
++		}
++
+ 		ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
+ 		if (ret)
+ 			ath10k_warn(ar, "failed to down monitor vdev %i: %d\n",
+diff --git a/drivers/net/wireless/ath/ath10k/wmi-tlv.c b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+index 01f2d1fa9d7d..3dca1d5d4495 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi-tlv.c
++++ b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+@@ -25,6 +25,21 @@ struct wmi_tlv_policy {
+ 	size_t min_len;
+ };
+ 
++static void
++ath10k_wmi_tlv_awdl_tx_params(struct wmi_tlv_tx_send_params *tx_params)
++{
++	u32 dword0, dword1;
++
++	/* OFDM 64-QAM 3/4 (54 Mbit/s), Nss=1, 20 MHz, Data, retry_limit 4. */
++	dword0 = (4u << 28) | (1u << 20) | ((1u << 11) << 8);
++	dword1 = ((u32)WMI_TLV_AWDL_PREAMBLE_OFDM << 15) |
++		 ((u32)WMI_TLV_AWDL_FRAME_TYPE_DATA << 20) |
++		 ((u32)WMI_TLV_AWDL_BW_20MHZ << 8);
++
++	tx_params->tx_param_dword0 = __cpu_to_le32(dword0);
++	tx_params->tx_param_dword1 = __cpu_to_le32(dword1);
++}
++
+ static const struct wmi_tlv_policy wmi_tlv_policies[] = {
+ 	[WMI_TLV_TAG_ARRAY_BYTE]
+ 		= { .min_len = 0 },
+@@ -1933,7 +1948,10 @@ static struct sk_buff *ath10k_wmi_tlv_op_gen_init(struct ath10k *ar)
+ 	cfg->rx_timeout_pri[1] = __cpu_to_le32(0x64);
+ 	cfg->rx_timeout_pri[2] = __cpu_to_le32(0x64);
+ 	cfg->rx_timeout_pri[3] = __cpu_to_le32(0x28);
+-	cfg->rx_decap_mode = __cpu_to_le32(ar->wmi.rx_decap_mode);
++	if (QCA_REV_WCN3990(ar) && ath10k_awdl_inject)
++		cfg->rx_decap_mode = __cpu_to_le32(ATH10K_HW_TXRX_RAW);
++	else
++		cfg->rx_decap_mode = __cpu_to_le32(ar->wmi.rx_decap_mode);
+ 	cfg->scan_max_pending_reqs = __cpu_to_le32(4);
+ 	cfg->bmiss_offload_max_vdev = __cpu_to_le32(TARGET_TLV_NUM_VDEVS);
+ 	cfg->roam_offload_max_vdev = __cpu_to_le32(TARGET_TLV_NUM_VDEVS);
+@@ -3050,6 +3068,9 @@ ath10k_wmi_tlv_op_cleanup_mgmt_tx_send(struct ath10k *ar,
+ 	struct ath10k_mgmt_tx_pkt_addr *pkt_addr;
+ 	struct ath10k_wmi *wmi = &ar->wmi;
+ 
++	if (cb->msdu_id == 0xffff)
++		return 0;
++
+ 	spin_lock_bh(&ar->data_lock);
+ 	pkt_addr = idr_remove(&wmi->mgmt_pending_tx, cb->msdu_id);
+ 	spin_unlock_bh(&ar->data_lock);
+@@ -3089,28 +3110,46 @@ ath10k_wmi_tlv_op_gen_mgmt_tx_send(struct ath10k *ar, struct sk_buff *msdu,
+ {
+ 	struct ath10k_skb_cb *cb = ATH10K_SKB_CB(msdu);
+ 	struct wmi_tlv_mgmt_tx_cmd *cmd;
++	struct wmi_tlv_mgmt_tx_cmd_ext *cmd_ext;
++	struct wmi_tlv_tx_send_params *tx_params;
+ 	struct ieee80211_hdr *hdr;
+ 	struct ath10k_vif *arvif;
+ 	u32 buf_len = msdu->len;
+ 	struct wmi_tlv *tlv;
+ 	struct sk_buff *skb;
+ 	int len, desc_id;
+-	u32 vdev_id;
++	u32 vdev_id, copy_len;
++	bool is_awdl, use_ext;
+ 	void *ptr;
+ 
+-	if (!cb->vif)
+-		return ERR_PTR(-EINVAL);
++	/* Sentinel for cleanup_mgmt_tx_send: no idr entry allocated yet. */
++	cb->msdu_id = 0xffff;
+ 
+ 	hdr = (struct ieee80211_hdr *)msdu->data;
+-	arvif = (void *)cb->vif->drv_priv;
+-	vdev_id = arvif->vdev_id;
++	is_awdl = (cb->flags & ATH10K_SKB_F_AWDL) && ar->awdl_vdev_started;
++	use_ext = is_awdl && QCA_REV_WCN3990(ar);
++	if (is_awdl) {
++		if (msdu->len > ATH10K_AWDL_MAX_FRAME_LEN)
++			return ERR_PTR(-EMSGSIZE);
++		vdev_id = ar->awdl_vdev_id;
++	} else {
++		if (!cb->vif)
++			return ERR_PTR(-EINVAL);
++		arvif = (void *)cb->vif->drv_priv;
++		vdev_id = arvif->vdev_id;
++	}
+ 
+-	if (WARN_ON_ONCE(!ieee80211_is_mgmt(hdr->frame_control) &&
++	if (!is_awdl &&
++	    WARN_ON_ONCE(!ieee80211_is_mgmt(hdr->frame_control) &&
+ 			 (!(ieee80211_is_nullfunc(hdr->frame_control) ||
+ 			 ieee80211_is_qos_nullfunc(hdr->frame_control)))))
+ 		return ERR_PTR(-EINVAL);
+ 
+-	len = sizeof(*cmd) + 2 * sizeof(*tlv);
++	if (use_ext)
++		len = sizeof(*cmd_ext) + 3 * sizeof(*tlv) +
++		      sizeof(*tx_params);
++	else
++		len = sizeof(*cmd) + 2 * sizeof(*tlv);
+ 
+ 	if ((ieee80211_is_action(hdr->frame_control) ||
+ 	     ieee80211_is_deauth(hdr->frame_control) ||
+@@ -3120,8 +3159,14 @@ ath10k_wmi_tlv_op_gen_mgmt_tx_send(struct ath10k *ar, struct sk_buff *msdu,
+ 		buf_len += IEEE80211_CCMP_MIC_LEN;
+ 	}
+ 
+-	buf_len = min_t(u32, buf_len, WMI_TLV_MGMT_TX_FRAME_MAX_LEN);
+-	buf_len = round_up(buf_len, 4);
++	if (is_awdl) {
++		copy_len = min_t(u32, buf_len, WMI_TLV_MGMT_TX_FRAME_MAX_LEN);
++		buf_len = round_up(copy_len, 4);
++	} else {
++		buf_len = min_t(u32, buf_len, WMI_TLV_MGMT_TX_FRAME_MAX_LEN);
++		buf_len = round_up(buf_len, 4);
++		copy_len = buf_len;
++	}
+ 
+ 	len += buf_len;
+ 	len = round_up(len, 4);
+@@ -3138,24 +3183,57 @@ ath10k_wmi_tlv_op_gen_mgmt_tx_send(struct ath10k *ar, struct sk_buff *msdu,
+ 	ptr = (void *)skb->data;
+ 	tlv = ptr;
+ 	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_MGMT_TX_CMD);
+-	tlv->len = __cpu_to_le16(sizeof(*cmd));
+-	cmd = (void *)tlv->value;
+-	cmd->vdev_id = __cpu_to_le32(vdev_id);
+-	cmd->desc_id = __cpu_to_le32(desc_id);
+-	cmd->chanfreq = 0;
+-	cmd->buf_len = __cpu_to_le32(buf_len);
+-	cmd->frame_len = __cpu_to_le32(msdu->len);
+-	cmd->paddr = __cpu_to_le64(paddr);
+-
+-	ptr += sizeof(*tlv);
+-	ptr += sizeof(*cmd);
++	if (use_ext) {
++		tlv->len = __cpu_to_le16(sizeof(*cmd_ext));
++		cmd_ext = (void *)tlv->value;
++		cmd_ext->vdev_id = __cpu_to_le32(vdev_id);
++		cmd_ext->desc_id = __cpu_to_le32(desc_id);
++		cmd_ext->chanfreq = __cpu_to_le32(0);
++		cmd_ext->paddr_lo =
++			__cpu_to_le32((u32)((u64)paddr & 0xffffffff));
++		cmd_ext->paddr_hi =
++			__cpu_to_le32((u32)((u64)paddr >> 32) & 0x1f);
++		cmd_ext->frame_len = __cpu_to_le32(msdu->len);
++		cmd_ext->buf_len = __cpu_to_le32(copy_len);
++		cmd_ext->tx_params_valid = __cpu_to_le32(1);
++		cmd_ext->tx_flags = __cpu_to_le32(0);
++		cmd_ext->peer_rssi = __cpu_to_le32(0);
++		ptr += sizeof(*tlv) + sizeof(*cmd_ext);
++	} else {
++		tlv->len = __cpu_to_le16(sizeof(*cmd));
++		cmd = (void *)tlv->value;
++		cmd->vdev_id = __cpu_to_le32(vdev_id);
++		cmd->desc_id = __cpu_to_le32(desc_id);
++		cmd->chanfreq = __cpu_to_le32(0);
++		cmd->buf_len = __cpu_to_le32(copy_len);
++		cmd->frame_len = __cpu_to_le32(msdu->len);
++		cmd->paddr = __cpu_to_le64(paddr);
++		ptr += sizeof(*tlv) + sizeof(*cmd);
++	}
+ 
+ 	tlv = ptr;
+ 	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_BYTE);
+ 	tlv->len = __cpu_to_le16(buf_len);
+ 
+ 	ptr += sizeof(*tlv);
+-	memcpy(ptr, msdu->data, buf_len);
++	if (is_awdl) {
++		memset(ptr, 0, buf_len);
++		memcpy(ptr, msdu->data, copy_len);
++	} else {
++		memcpy(ptr, msdu->data, buf_len);
++	}
++
++	if (use_ext) {
++		ptr += buf_len;
++		tlv = ptr;
++		tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_TX_SEND_PARAMS);
++		tlv->len = __cpu_to_le16(sizeof(*tx_params));
++		tx_params = (void *)tlv->value;
++		ath10k_wmi_tlv_awdl_tx_params(tx_params);
++	}
++
++	if (is_awdl)
++		skb->mark = ATH10K_SKB_MARK_AWDL;
+ 
+ 	return skb;
+ 
+diff --git a/drivers/net/wireless/ath/ath10k/wmi-tlv.h b/drivers/net/wireless/ath/ath10k/wmi-tlv.h
+index ea18ed8939db..af328ce2ec40 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi-tlv.h
++++ b/drivers/net/wireless/ath/ath10k/wmi-tlv.h
+@@ -9,6 +9,7 @@
+ #define _WMI_TLV_H
+ 
+ #include <linux/bitops.h>
++#include <linux/build_bug.h>
+ 
+ #define WMI_TLV_CMD(grp_id) (((grp_id) << 12) | 0x1)
+ #define WMI_TLV_EV(grp_id) (((grp_id) << 12) | 0x1)
+@@ -2680,4 +2681,44 @@ struct wmi_tlv_mgmt_tx_cmd {
+ 	__le32 frame_len;
+ 	__le32 buf_len;
+ } __packed;
++
++/*
++ * WCN3990 qcacld-3.0 WMI_MGMT_TX_SEND_CMDID fixed-param layout
++ * (wmi_mgmt_tx_send_cmd_fixed_param without its tlv_header).
++ * Used only for AWDL management frames on WCN3990.
++ */
++struct wmi_tlv_mgmt_tx_cmd_ext {
++	__le32 vdev_id;
++	__le32 desc_id;
++	__le32 chanfreq;
++	__le32 paddr_lo;
++	__le32 paddr_hi;
++	__le32 frame_len;
++	__le32 buf_len;
++	__le32 tx_params_valid;
++	__le32 tx_flags;
++	__le32 peer_rssi;
++} __packed;
++
++/*
++ * wmi_tx_send_params without its tlv_header:
++ *   dword0: pwr[7:0], mcs_mask[19:8], nss_mask[27:20], retry_limit[31:28]
++ *   dword1: chain_mask[7:0], bw_mask[14:8], preamble_type[19:15],
++ *           frame_type[20], cfr_capture[21], en_beamforming[22],
++ *           retry_limit_ext[25:23], reserved[31:26]
++ *
++ * Legacy OFDM 54 Mbit/s: mcs_mask bit 11, Nss=1, 20 MHz, preamble OFDM(bit 0),
++ * Data(bit 20). See cp/fwapi/wmi_unified.h.
++ */
++struct wmi_tlv_tx_send_params {
++	__le32 tx_param_dword0;
++	__le32 tx_param_dword1;
++} __packed;
++
++#define WMI_TLV_AWDL_PREAMBLE_OFDM	BIT(0)
++#define WMI_TLV_AWDL_BW_20MHZ		BIT(2)
++#define WMI_TLV_AWDL_FRAME_TYPE_DATA	1
++
++static_assert(sizeof(struct wmi_tlv_mgmt_tx_cmd_ext) == 40);
++static_assert(sizeof(struct wmi_tlv_tx_send_params) == 8);
+ #endif
+diff --git a/drivers/net/wireless/ath/ath10k/wmi.c b/drivers/net/wireless/ath/ath10k/wmi.c
+index e57588c19c80..b2890da36dad 100644
+--- a/drivers/net/wireless/ath/ath10k/wmi.c
++++ b/drivers/net/wireless/ath/ath10k/wmi.c
+@@ -1987,7 +1987,9 @@ ath10k_wmi_op_gen_mgmt_tx(struct ath10k *ar, struct sk_buff *msdu)
+ 	hdr = (struct ieee80211_hdr *)msdu->data;
+ 	fc = le16_to_cpu(hdr->frame_control);
+ 
+-	if (cb->vif) {
++	if ((cb->flags & ATH10K_SKB_F_AWDL) && ar->awdl_vdev_started) {
++		vdev_id = ar->awdl_vdev_id;
++	} else if (cb->vif) {
+ 		arvif = (void *)cb->vif->drv_priv;
+ 		vdev_id = arvif->vdev_id;
+ 	} else {
+@@ -2431,6 +2433,7 @@ wmi_process_mgmt_tx_comp(struct ath10k *ar, struct mgmt_tx_compl_params *param)
+ 	struct ath10k_wmi *wmi = &ar->wmi;
+ 	struct ieee80211_tx_info *info;
+ 	struct sk_buff *msdu;
++	bool is_awdl = false;
+ 	int ret;
+ 
+ 	spin_lock_bh(&ar->data_lock);
+@@ -2444,6 +2447,7 @@ wmi_process_mgmt_tx_comp(struct ath10k *ar, struct mgmt_tx_compl_params *param)
+ 	}
+ 
+ 	msdu = pkt_addr->vaddr;
++	is_awdl = !!(ATH10K_SKB_CB(msdu)->flags & ATH10K_SKB_F_AWDL);
+ 	dma_unmap_single(ar->dev, pkt_addr->paddr,
+ 			 msdu->len, DMA_TO_DEVICE);
+ 	info = IEEE80211_SKB_CB(msdu);
+@@ -2465,6 +2469,10 @@ wmi_process_mgmt_tx_comp(struct ath10k *ar, struct mgmt_tx_compl_params *param)
+ out:
+ 	idr_remove(&wmi->mgmt_pending_tx, param->desc_id);
+ 	spin_unlock_bh(&ar->data_lock);
++
++	if (is_awdl)
++		ath10k_awdl_pending_put(ar);
++
+ 	return ret;
+ }
+ 
+@@ -2512,10 +2520,11 @@ int ath10k_wmi_event_mgmt_tx_bundle_compl(struct ath10k *ar, struct sk_buff *skb
+ 	for (i = 0; i < num_reports; i++) {
+ 		memset(&param, 0, sizeof(struct mgmt_tx_compl_params));
+ 		param.desc_id = __le32_to_cpu(arg.desc_ids[i]);
+-		param.status = __le32_to_cpu(arg.desc_ids[i]);
++		param.status = __le32_to_cpu(arg.status[i]);
+ 
+ 		if (test_bit(WMI_SERVICE_TX_DATA_ACK_RSSI, ar->wmi.svc_map))
+ 			param.ack_rssi = __le32_to_cpu(arg.ack_rssi[i]);
++
+ 		wmi_process_mgmt_tx_comp(ar, &param);
+ 	}
+ 
+@@ -2620,6 +2629,17 @@ int ath10k_wmi_event_mgmt_rx(struct ath10k *ar, struct sk_buff *skb)
+ 	 */
+ 	status->flag |= RX_FLAG_SKIP_MONITOR;
+ 
++	if (ath10k_awdl_inject && ieee80211_is_action(hdr->frame_control)) {
++		size_t hdrlen = ieee80211_hdrlen(hdr->frame_control);
++		const u8 *payload = (const u8 *)hdr + hdrlen;
++
++		if (skb->len >= hdrlen + 4 &&
++		    payload[0] == 0x7f &&
++		    payload[1] == 0x00 && payload[2] == 0x17 &&
++		    payload[3] == 0xf2)
++			status->flag &= ~RX_FLAG_SKIP_MONITOR;
++	}
++
+ 	ath10k_wmi_handle_wep_reauth(ar, skb, status);
+ 
+ 	if (ath10k_wmi_rx_is_decrypted(ar, hdr)) {
+@@ -9587,6 +9607,14 @@ int ath10k_wmi_attach(struct ath10k *ar)
+ 		idr_init(&ar->wmi.mgmt_pending_tx);
+ 	}
+ 
++	if (atomic_read(&ar->wmi.awdl_pending)) {
++		ath10k_dbg(ar, ATH10K_DBG_WMI,
++			   "awdl pending frames at attach: %d\n",
++			   atomic_read(&ar->wmi.awdl_pending));
++		atomic_set(&ar->wmi.awdl_pending, 0);
++		wake_up_all(&ar->wmi.awdl_idle_wq);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -9616,6 +9644,8 @@ static int ath10k_wmi_mgmt_tx_clean_up_pending(int msdu_id, void *ptr,
+ 		   "force cleanup mgmt msdu_id %u\n", msdu_id);
+ 
+ 	msdu = pkt_addr->vaddr;
++	if (ATH10K_SKB_CB(msdu)->flags & ATH10K_SKB_F_AWDL)
++		ath10k_awdl_pending_put(ar);
+ 	dma_unmap_single(ar->dev, pkt_addr->paddr,
+ 			 msdu->len, DMA_TO_DEVICE);
+ 	ieee80211_free_txskb(ar->hw, msdu);
+@@ -9633,6 +9663,7 @@ void ath10k_wmi_detach(struct ath10k *ar)
+ 			     ath10k_wmi_mgmt_tx_clean_up_pending, ar);
+ 		idr_destroy(&ar->wmi.mgmt_pending_tx);
+ 		spin_unlock_bh(&ar->data_lock);
++		wake_up_all(&ar->wmi.awdl_idle_wq);
+ 	}
+ 
+ 	cancel_work_sync(&ar->svc_rdy_work);
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+index 6798b66670ff..d2b30722642b 100644
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -13,6 +13,7 @@
+ #include <linux/iio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/kstrtox.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -20,6 +21,7 @@
+ #include <linux/of.h>
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
++#include <linux/sysfs.h>
+ #include <linux/types.h>
+ #include <linux/workqueue.h>
+ 
+@@ -515,6 +517,114 @@ static int smb_property_is_writable(struct power_supply *psy,
+ 	}
+ }
+ 
++static int smb_set_usb_suspend(struct smb_chip *chip, bool suspend)
++{
++	int rc;
++
++	rc = regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
++				USBIN_SUSPEND_BIT,
++				suspend ? USBIN_SUSPEND_BIT : 0);
++	if (rc < 0)
++		dev_err(chip->dev, "Failed to %s USB input: %d\n",
++			suspend ? "suspend" : "resume", rc);
++
++	return rc;
++}
++
++static int smb_get_usb_suspend(struct smb_chip *chip, bool *suspend)
++{
++	unsigned int val;
++	int rc;
++
++	rc = regmap_read(chip->regmap, chip->base + USBIN_CMD_IL, &val);
++	if (rc < 0) {
++		dev_err(chip->dev, "Failed to read USB input state: %d\n", rc);
++		return rc;
++	}
++
++	*suspend = val & USBIN_SUSPEND_BIT;
++	return 0;
++}
++
++static ssize_t charging_enabled_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(to_power_supply(dev));
++	bool suspend;
++	int rc;
++
++	rc = smb_get_usb_suspend(chip, &suspend);
++	if (rc)
++		return rc;
++
++	return sysfs_emit(buf, "%d\n", !suspend);
++}
++
++static ssize_t charging_enabled_store(struct device *dev,
++				      struct device_attribute *attr,
++				      const char *buf, size_t count)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(to_power_supply(dev));
++	bool enable;
++	int rc;
++
++	rc = kstrtobool(buf, &enable);
++	if (rc)
++		return rc;
++
++	rc = smb_set_usb_suspend(chip, !enable);
++	if (rc)
++		return rc;
++
++	power_supply_changed(to_power_supply(dev));
++	return count;
++}
++
++static ssize_t input_suspend_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(to_power_supply(dev));
++	bool suspend;
++	int rc;
++
++	rc = smb_get_usb_suspend(chip, &suspend);
++	if (rc)
++		return rc;
++
++	return sysfs_emit(buf, "%d\n", suspend);
++}
++
++static ssize_t input_suspend_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(to_power_supply(dev));
++	bool suspend;
++	int rc;
++
++	rc = kstrtobool(buf, &suspend);
++	if (rc)
++		return rc;
++
++	rc = smb_set_usb_suspend(chip, suspend);
++	if (rc)
++		return rc;
++
++	power_supply_changed(to_power_supply(dev));
++	return count;
++}
++
++static DEVICE_ATTR_RW(charging_enabled);
++static DEVICE_ATTR_RW(input_suspend);
++
++static struct attribute *smb_sysfs_attrs[] = {
++	&dev_attr_charging_enabled.attr,
++	&dev_attr_input_suspend.attr,
++	NULL
++};
++
++ATTRIBUTE_GROUPS(smb_sysfs);
++
+ static irqreturn_t smb_handle_batt_overvoltage(int irq, void *data)
+ {
+ 	struct smb_chip *chip = data;
+@@ -796,6 +906,7 @@ static int smb_probe(struct platform_device *pdev)
+ 
+ 	supply_config.drv_data = chip;
+ 	supply_config.fwnode = dev_fwnode(&pdev->dev);
++	supply_config.attr_grp = smb_sysfs_groups;
+ 
+ 	desc = devm_kzalloc(chip->dev, sizeof(*desc), GFP_KERNEL);
+ 	if (!desc)
+diff --git a/fs/fs_struct.c b/fs/fs_struct.c
+index 34699f3b6f88..28521729e05d 100644
+--- a/fs/fs_struct.c
++++ b/fs/fs_struct.c
+@@ -192,9 +192,8 @@ static inline void validate_fs_switch(struct fs_struct *old_fs)
+ 	/* @old_fs may be dangling but for comparison it's fine */
+ 	if (old_fs != userspace_init_fs)
+ 		return;
++	/* Upstream fix (v7.4-rc6): don't reset userspace_init_fs when PID 1 stops sharing it. */
+ 	pr_warn("VFS: Pid 1 stopped sharing filesystem state\n");
+-	set_fs_root(userspace_init_fs, &init_fs.root);
+-	set_fs_pwd(userspace_init_fs, &init_fs.root);
+ }
+ 
+ struct fs_struct *switch_fs_struct(struct fs_struct *new_fs)
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+index 7f55a7bc8402..dfbaa3308bf2 100644
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -523,7 +523,8 @@ static ssize_t __cgroup1_procs_write(struct kernfs_open_file *of,
+ 	tcred = get_task_cred(task);
+ 	if (!uid_eq(cred->euid, GLOBAL_ROOT_UID) &&
+ 	    !uid_eq(cred->euid, tcred->uid) &&
+-	    !uid_eq(cred->euid, tcred->suid))
++	    !uid_eq(cred->euid, tcred->suid) &&
++	    !capable(CAP_SYS_NICE))
+ 		ret = -EACCES;
+ 	put_cred(tcred);
+ 	if (ret)

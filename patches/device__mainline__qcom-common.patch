@@ -1,0 +1,79 @@
+diff --git a/BoardConfigMainlineQcomCommon.mk b/BoardConfigMainlineQcomCommon.mk
+index 673df3c8ca52..79585caf260d 100644
+--- a/BoardConfigMainlineQcomCommon.mk
++++ b/BoardConfigMainlineQcomCommon.mk
+@@ -15,9 +15,8 @@ include $(MAINLINE_QCOM_COMMON_SOC_PATH)/board.mk
+ # Bootloader (lk2nd)
+ TARGET_LK2ND_ACTUAL_BOOTIMG_OFFSET ?= 524288
+ 
+-# Boot parameters
+-MAINLINE_QCOM_KERNEL_PARAMS := \
+-    console=ttyMSM0,115200n8
++# Boot parameters (serial console omitted to keep boot header v1 cmdline < 512 bytes)
++MAINLINE_QCOM_KERNEL_PARAMS :=
+ 
+ # Graphics (Mesa)
+ BOARD_MESA3D_GALLIUM_DRIVERS += freedreno
+diff --git a/soc/sdm845/board.mk b/soc/sdm845/board.mk
+index a7b73e1ccba8..9e5d3570098a 100644
+--- a/soc/sdm845/board.mk
++++ b/soc/sdm845/board.mk
+@@ -7,7 +7,7 @@
+ ifneq ($(TARGET_SUPPORTS_64_BIT_APPS),true)
+ 
+ TARGET_ARCH := arm
+-TARGET_ARCH_VARIANT := armv8-a
++TARGET_ARCH_VARIANT := armv8-2a
+ TARGET_CPU_ABI := armeabi-v7a
+ TARGET_CPU_ABI2 := armeabi
+ ifeq ($(TARGET_CPU_VARIANT_RUNTIME_ENABLE),true)
+@@ -20,7 +20,7 @@ endif # TARGET_CPU_VARIANT_RUNTIME_ENABLE
+ else # TARGET_SUPPORTS_64_BIT_APPS
+ 
+ TARGET_ARCH := arm64
+-TARGET_ARCH_VARIANT := armv8-a
++TARGET_ARCH_VARIANT := armv8-2a
+ TARGET_CPU_ABI := arm64-v8a
+ TARGET_CPU_ABI2 :=
+ ifeq ($(TARGET_CPU_VARIANT_RUNTIME_ENABLE),true)
+@@ -32,7 +32,7 @@ endif # TARGET_CPU_VARIANT_RUNTIME_ENABLE
+ 
+ ifneq ($(TARGET_SUPPORTS_32_BIT_APPS),false)
+ TARGET_2ND_ARCH := arm
+-TARGET_2ND_ARCH_VARIANT := armv8-a
++TARGET_2ND_ARCH_VARIANT := armv8-2a
+ TARGET_2ND_CPU_ABI := armeabi-v7a
+ TARGET_2ND_CPU_ABI2 := armeabi
+ ifeq ($(TARGET_CPU_VARIANT_RUNTIME_ENABLE),true)
+diff --git a/soc/sdm845/product.mk b/soc/sdm845/product.mk
+index 6cb47d167e72..4dc72b74e706 100644
+--- a/soc/sdm845/product.mk
++++ b/soc/sdm845/product.mk
+@@ -5,8 +5,27 @@
+ 
+ # Firmware
+ PRODUCT_PACKAGES += \
++    firmware_ath10k_WCN3990_hw1.0_board-2.bin \
++    firmware_ath10k_WCN3990_hw1.0_firmware-5.bin \
+     linux_firmware_qcom-a630
+ 
+ # Init
+ PRODUCT_PACKAGES += \
+     init.mainline.qcom.sdm845.rc
++
++# Modem / WLAN / DSP services (required for WCN3990 Wi-Fi and ADSP audio)
++PRODUCT_PACKAGES += \
++    pd-mapper \
++    pd-mapper.rc \
++    rmtfs \
++    rmtfs.rc \
++    tqftpserv \
++    tqftpserv.rc
++
++PRODUCT_VENDOR_PROPERTIES += \
++    ro.vendor.qcom.soc.enable_modem_services=1
++
++# QRTR & HexagonRPCD (SLPI sensors)
++PRODUCT_PACKAGES += \
++    hexagonrpcd_sdsp_phony \
++    qrtr-cfg

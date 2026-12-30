@@ -1,0 +1,259 @@
+diff --git a/interfaces/sensors/mainline/BackendLoader.cpp b/interfaces/sensors/mainline/BackendLoader.cpp
+index 8c237deeb1f1..bd1f97c8e14e 100644
+--- a/interfaces/sensors/mainline/BackendLoader.cpp
++++ b/interfaces/sensors/mainline/BackendLoader.cpp
+@@ -46,6 +46,7 @@ LoadedBackend::LoadedBackend(LoadedBackend&& other) noexcept
+       path(std::move(other.path)),
+       backend(std::move(other.backend)),
+       flags(other.flags),
++      stable_handle_max(other.stable_handle_max),
+       dl_handle(other.dl_handle) {
+     other.dl_handle = nullptr;
+ }
+@@ -60,6 +61,7 @@ LoadedBackend& LoadedBackend::operator=(LoadedBackend&& other) noexcept {
+         path = std::move(other.path);
+         backend = std::move(other.backend);
+         flags = other.flags;
++        stable_handle_max = other.stable_handle_max;
+         dl_handle = other.dl_handle;
+         other.dl_handle = nullptr;
+     }
+@@ -157,6 +159,17 @@ std::unique_ptr<LoadedBackend> BackendLoader::LoadBackend(const std::string& lib
+     auto flags_func = reinterpret_cast<GetBackendFlagsFunc>(dlsym(handle, kBackendFlagsSymbol));
+     loaded->flags = flags_func != nullptr ? flags_func() : 0;
+ 
++    auto stable_handle_max_func = reinterpret_cast<GetBackendStableHandleMaxFunc>(
++            dlsym(handle, kBackendStableHandleMaxSymbol));
++    loaded->stable_handle_max =
++            stable_handle_max_func != nullptr ? stable_handle_max_func() : 0;
++    if ((loaded->flags & kSensorBackendFlagStableHandles) != 0 &&
++        loaded->stable_handle_max <= 0) {
++        LOG(WARNING) << "Backend " << opened
++                     << " advertises stable handles without a positive maximum; ignoring";
++        loaded->flags &= ~kSensorBackendFlagStableHandles;
++    }
++
+     auto create_func = reinterpret_cast<CreateBackendFunc>(dlsym(handle, kCreateBackendSymbol));
+     if (create_func == nullptr) {
+         LOG(ERROR) << "Backend " << opened << " does not export " << kCreateBackendSymbol << ": "
+diff --git a/interfaces/sensors/mainline/BackendLoader.h b/interfaces/sensors/mainline/BackendLoader.h
+index 792e722fe104..116cfc71480d 100644
+--- a/interfaces/sensors/mainline/BackendLoader.h
++++ b/interfaces/sensors/mainline/BackendLoader.h
+@@ -19,6 +19,8 @@ struct LoadedBackend {
+     std::string path;     // path that was actually opened
+     std::unique_ptr<ISensorBackend> backend;
+     uint32_t flags = 0;
++    // Highest fixed handle when kSensorBackendFlagStableHandles is set.
++    int32_t stable_handle_max = 0;
+     void* dl_handle = nullptr;
+ 
+     LoadedBackend() = default;
+diff --git a/interfaces/sensors/mainline/README.md b/interfaces/sensors/mainline/README.md
+index 78c6b4c9d276..70958db10ead 100644
+--- a/interfaces/sensors/mainline/README.md
++++ b/interfaces/sensors/mainline/README.md
+@@ -150,9 +150,23 @@ Set `wait_for_sensors` to the number of hardware sensors the device is expected
+ to expose (composite sensors are not counted). Discovery is then repeated every
+ `wait_for_sensors_interval_ms` until that many sensors are found or
+ `wait_for_sensors_timeout_ms` has elapsed, and only then is the HAL service
+-registered. Each attempt starts from scratch, so handles are the same as they
+-would be without the wait, and a timeout is logged as a warning and leaves the
+-HAL running with whatever was found.
++registered. `wait_for_sensors_timeout_ms` is one total deadline: no discovery
++attempt is started after it, and the sleep between attempts is shortened so it
++is not exceeded. An attempt already blocked inside a backend lookup can overrun
++by that lookup's own timeout, so backends with their own wait (such as the
++libssc backend's `ssc.discovery_wait_ms`) should use the same deadline and
++retry incrementally instead of relying on frontend re-initialisation. If a
++backend `Initialize()` returns after the frontend deadline, its sensors are
++still registered from that last attempt and no second initialisation is
++started. A timeout is logged as a warning and leaves the HAL running with
++whatever was found.
++
++Each attempt starts from scratch so that handles are the same as they would be
++without the wait. Backends that advertise fixed handles (see
++`SensorBackend.h`, currently libssc) keep the same handles even when sensors
++are missing or appear in a different order: the frontend reserves their handle
++range and never renumbers them. Other backends and composite sensors are
++assigned handles above that range.
+ 
+ ```ini
+ # Global settings, i.e. before any [section] line
+@@ -173,7 +187,10 @@ delays the registration of the HAL service.
+ 
+ The backends additionally have their own knobs for the same problem
+ (`iio.discovery_wait_ms`, `ssc.discovery_wait_ms`), which wait *inside* one
+-discovery pass instead of repeating it.
++discovery pass instead of repeating it. On a device with a fixed expected
++sensor list, set both the frontend wait and the backend wait to the same total
++deadline so the backend can retry missing sensors without the frontend tearing
++down the sensors it has already found.
+ 
+ Backend specific keys are documented in the backend READMEs.
+ 
+@@ -192,7 +209,11 @@ tables when the kernel does not expose it).
+ 
+ * Handles are assigned sequentially in backend load order and discovery order
+   and stay stable across framework restarts (discovery happens once at
+-  service start).
++  service start). Backends that request fixed handles through
++  `kSensorBackendFlagStableHandles` keep one fixed handle per sensor identity
++  even across HAL restarts, missing sensors and discovery-order changes; the
++  frontend leaves a gap for a missing stable sensor and starts all other
++  handles above the reserved range.
+ * `initialize()` deactivates every sensor and re-creates the FMQs, as required
+   by the AIDL contract.
+ * Events carry `CLOCK_BOOTTIME` timestamps.
+diff --git a/interfaces/sensors/mainline/SensorManager.cpp b/interfaces/sensors/mainline/SensorManager.cpp
+index 914ed3225178..fdc80f828066 100644
+--- a/interfaces/sensors/mainline/SensorManager.cpp
++++ b/interfaces/sensors/mainline/SensorManager.cpp
+@@ -127,6 +127,12 @@ void SensorManager::Initialize() {
+             std::max<int64_t>(settings.GetInt(kWaitIntervalKey, kDefaultWaitIntervalMs), 1);
+     const auto start = std::chrono::steady_clock::now();
+     const auto deadline = start + std::chrono::milliseconds(timeout_ms);
++    auto logIncomplete = [&](size_t found) {
++        LOG(WARNING) << "Only " << found << " of the " << expected
++                     << " expected hardware sensor(s) showed up within " << timeout_ms
++                     << " ms, continuing with an incomplete sensor list. Check "
++                     << Settings::kPropertyPrefix << kWaitForSensorsKey << ".";
++    };
+ 
+     for (int attempt = 1;; attempt++) {
+         InitializeBackends();
+@@ -146,21 +152,33 @@ void SensorManager::Initialize() {
+             }
+             break;
+         }
+-        if (std::chrono::steady_clock::now() >= deadline) {
+-            LOG(WARNING) << "Only " << found << " of the " << expected
+-                         << " expected hardware sensor(s) showed up within " << timeout_ms
+-                         << " ms, continuing with an incomplete sensor list. Check "
+-                         << Settings::kPropertyPrefix << kWaitForSensorsKey << ".";
++        const auto now = std::chrono::steady_clock::now();
++        const auto remaining =
++                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
++        if (now >= deadline || remaining.count() <= 0) {
++            logIncomplete(found);
++            break;
++        }
++        // Never start discovery again once the total deadline is reached,
++        // and do not sleep past it: the previous attempt already found
++        // everything that is available up to now.
++        const int64_t sleep_ms = std::min<int64_t>(interval_ms, remaining.count());
++        if (sleep_ms <= 0) {
++            logIncomplete(found);
+             break;
+         }
+         LOG(INFO) << "Found " << found << " of the " << expected
+-                  << " expected hardware sensor(s), retrying discovery in " << interval_ms
++                  << " expected hardware sensor(s), retrying discovery in " << sleep_ms
+                   << " ms (attempt " << attempt << ")";
++        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
++        if (std::chrono::steady_clock::now() >= deadline) {
++            logIncomplete(found);
++            break;
++        }
+         // Discovery is repeated from scratch so that handles stay the same as
+         // they would be without the wait. Nothing can observe the sensors yet:
+         // the service is only registered once this returns.
+         ShutdownBackends();
+-        std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+     }
+ 
+     RegisterComposites();
+@@ -174,10 +192,19 @@ void SensorManager::RegisterHardwareSensors() {
+     std::lock_guard<std::mutex> state(state_mutex_);
+     // Discovery may be repeated while waiting for late sensors.
+     hardware_.clear();
+-    next_handle_ = 1;
+     for (auto& entry : backends_) {
+         entry.local_to_global.clear();
+     }
++    // Backends with fixed handles reserve [1, max]. Everything else
++    // (including composite sensors) starts above that range, so a missing
++    // stable sensor leaves its handle unused instead of renumbering others.
++    next_handle_ = 1;
++    for (const auto& entry : backends_) {
++        if (entry.initialized &&
++            (entry.loaded.flags & kSensorBackendFlagStableHandles) != 0) {
++            next_handle_ = std::max(next_handle_, entry.loaded.stable_handle_max + 1);
++        }
++    }
+     std::set<SensorType> provided_types;
+     std::set<std::pair<SensorType, std::string>> used_names;
+ 
+@@ -189,6 +216,8 @@ void SensorManager::RegisterHardwareSensors() {
+         ISensorBackend* backend = entry.loaded.backend.get();
+         const std::string backend_name = backend->GetName();
+         const bool fallback_only = (entry.loaded.flags & kSensorBackendFlagFallbackOnly) != 0;
++        const bool stable_handles =
++                (entry.loaded.flags & kSensorBackendFlagStableHandles) != 0;
+         std::set<SensorType> backend_types;
+ 
+         for (SensorInfo info : backend->GetSensorsList()) {
+@@ -209,6 +238,18 @@ void SensorManager::RegisterHardwareSensors() {
+                            << "] invalid, skipped: " << SensorInfoToString(info);
+                 continue;
+             }
++            if (stable_handles &&
++                (local_handle <= 0 || local_handle > entry.loaded.stable_handle_max)) {
++                LOG(ERROR) << "Sensor [" << backend_name << "] stable local handle "
++                           << local_handle << " outside 1.." << entry.loaded.stable_handle_max
++                           << ", skipped: " << SensorInfoToString(info);
++                continue;
++            }
++            if (stable_handles && hardware_.count(local_handle) != 0) {
++                LOG(ERROR) << "Sensor [" << backend_name << "] duplicate stable handle "
++                           << local_handle << ", skipped: " << SensorInfoToString(info);
++                continue;
++            }
+             if (info.vendor.empty()) {
+                 info.vendor = backend_name;
+             }
+@@ -222,7 +263,7 @@ void SensorManager::RegisterHardwareSensors() {
+             used_names.insert({info.type, info.name});
+ 
+             HardwareSensor sensor;
+-            sensor.handle = next_handle_++;
++            sensor.handle = stable_handles ? local_handle : next_handle_++;
+             sensor.backend_index = i;
+             sensor.local_handle = local_handle;
+             info.sensorHandle = sensor.handle;
+diff --git a/interfaces/sensors/mainline/include/libsensors_mainline/SensorBackend.h b/interfaces/sensors/mainline/include/libsensors_mainline/SensorBackend.h
+index c9e62842264b..6569f41913ed 100644
+--- a/interfaces/sensors/mainline/include/libsensors_mainline/SensorBackend.h
++++ b/interfaces/sensors/mainline/include/libsensors_mainline/SensorBackend.h
+@@ -66,6 +66,12 @@ enum SensorBackendFlags : uint32_t {
+     // skips its sensors whose type is already provided by a previously loaded
+     // backend.
+     kSensorBackendFlagFallbackOnly = 1u << 0,
++    // The backend assigns fixed handles per sensor kind/identity: a sensor
++    // keeps its local handle across HAL restarts, discovery order changes and
++    // missing sibling sensors. The frontend uses the local handle directly as
++    // the global handle and reserves [1, GetSensorBackendStableHandleMax()] so
++    // other backends and composite sensors never fill a hole.
++    kSensorBackendFlagStableHandles = 1u << 1,
+ };
+ 
+ // Return value of ISensorBackend::Flush() telling the frontend that the backend
+@@ -123,6 +129,7 @@ class ISensorBackend {
+ using CreateBackendFunc = ISensorBackend* (*)();
+ using GetBackendInterfaceVersionFunc = uint32_t (*)();
+ using GetBackendFlagsFunc = uint32_t (*)();
++using GetBackendStableHandleMaxFunc = int32_t (*)();
+ 
+ // Mandatory: creates a backend instance. The frontend takes ownership.
+ inline constexpr const char* kCreateBackendSymbol = "CreateSensorBackend";
+@@ -131,6 +138,10 @@ inline constexpr const char* kCreateBackendSymbol = "CreateSensorBackend";
+ inline constexpr const char* kBackendInterfaceVersionSymbol = "GetSensorBackendInterfaceVersion";
+ // Optional: returns a bitwise OR of SensorBackendFlags. Missing symbol means 0.
+ inline constexpr const char* kBackendFlagsSymbol = "GetSensorBackendFlags";
++// Optional: returns the highest fixed handle of a backend with
++// kSensorBackendFlagStableHandles. Missing symbol means 0, in which case the
++// flag is ignored.
++inline constexpr const char* kBackendStableHandleMaxSymbol = "GetSensorBackendStableHandleMax";
+ 
+ }  // namespace aidl::android::hardware::sensors::mainline
+ 

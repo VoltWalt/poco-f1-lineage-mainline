@@ -1,0 +1,254 @@
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index d4bbfd60d2cd..fa44ee24d853 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -20,13 +20,9 @@ BOARD_KERNEL_CMDLINE := \
+     $(MAINLINE_QCOM_KERNEL_PARAMS) \
+     $(MAINLINE_QCOM_SOC_ANDROIDBOOT_PARAMS) \
+     androidboot.fstab_suffix=sdm845 \
+-    androidboot.verifiedbootstate=orange \
+-    androidboot.serialconsole=0 \
+-    console=tty0
++    androidboot.verifiedbootstate=orange
+ 
+ BOARD_KERNEL_CMDLINE += \
+-    androidboot.selinux=permissive \
+-    audit=0 \
+     regulator_ignore_unused
+ 
+ # Bootloader
+@@ -58,7 +54,6 @@ TARGET_KERNEL_CONFIG_EXT := \
+     kernel/configs/b/android-6.12/android-base.config \
+     kernel/mainline/configs/fragments/android-base-conditional/CONFIG_ARM64-y.config \
+     kernel/mainline/configs/fragments/common.config \
+-    kernel/mainline/configs/fragments/y/fbcon.config \
+     kernel/mainline/configs/fragments/n/disable-clang-hardening-features.config \
+     kernel/mainline/configs/fragments/n/faster-build-time.config \
+     $(COMMON_PATH)/kconfigs/make-basic-drivers-builtin.config
+diff --git a/device.mk b/device.mk
+index efdc73a4295e..b2091dd7f0ff 100644
+--- a/device.mk
++++ b/device.mk
+@@ -58,8 +58,8 @@ PRODUCT_COPY_FILES += \
+ # Scoped Storage
+ $(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
+ 
+-# Shipping API level
+-PRODUCT_SHIPPING_API_LEVEL := 28
++# Shipping API level (must be >= 31 on mainline to avoid legacy schedtune cgroups_28.json)
++PRODUCT_SHIPPING_API_LEVEL := 37
+ 
+ # Soong namespaces
+ PRODUCT_SOONG_NAMESPACES += \
+diff --git a/fstab/fstab.sdm845 b/fstab/fstab.sdm845
+index d612de635d73..998dbd628ad5 100644
+--- a/fstab/fstab.sdm845
++++ b/fstab/fstab.sdm845
+@@ -41,3 +41,6 @@ vendor_dlkm /vendor_dlkm ext4 noatime,ro wait,logical,first_stage_mount
+ # Userdata
+ /dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,discard latemount,wait,check,quota,formattable
+ /dev/block/by-name/userdata /data f2fs nodev,noatime,nosuid,discard,reserve_root=32768 latemount,wait,check,quota,formattable
++
++# ZRAM
++/dev/block/zram0 none swap defaults zramsize=75%
+diff --git a/init/Android.bp b/init/Android.bp
+index 7dac5c14749c..fd9bf45c319b 100644
+--- a/init/Android.bp
++++ b/init/Android.bp
+@@ -21,5 +21,6 @@ prebuilt_etc {
+     name: "ueventd.sdm845.rc",
+     src: "ueventd.sdm845.rc",
+     filename_from_src: true,
++    symlinks: ["ueventd.beryllium.rc"],
+     vendor: true,
+ }
+diff --git a/init/init.recovery.sdm845.rc b/init/init.recovery.sdm845.rc
+index 3acae37e6bff..db1abe8856be 100644
+--- a/init/init.recovery.sdm845.rc
++++ b/init/init.recovery.sdm845.rc
+@@ -5,6 +5,7 @@
+ 
+ on early-init
+     setprop ro.adb.secure.recovery 0
++    setprop sys.usb.controller a600000.usb
+ 
+ on boot
+     setprop sys.usb.config adb
+diff --git a/init/init.sdm845.rc b/init/init.sdm845.rc
+index 842432bc4f34..a453a6f33737 100644
+--- a/init/init.sdm845.rc
++++ b/init/init.sdm845.rc
+@@ -6,6 +6,10 @@
+ import /vendor/etc/init/hw/init.mainline.qcom.rc
+ import /vendor/etc/init/hw/init.mainline.qcom.sdm845.rc
+ 
++on early-init
++    setprop sys.usb.controller a600000.usb
++    setprop sys.usb.configfs 1
++
+ # Kernel module loading
+ on post-fs
+     exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -s -d /vendor/lib/modules --all=/vendor/etc/modules.load.normal
+@@ -14,6 +18,11 @@ on post-fs
+ on boot
+     trigger start_all_remoteproc
+ 
++# ZRAM
++on property:persist.sys.zram_enabled=1
++    write /sys/block/zram0/comp_algorithm lz4
++    swapon_all /vendor/etc/fstab.sdm845
++
+ # Mount
+ on fs
+     # Mount everything that does not require fsck
+diff --git a/init/ueventd.sdm845.rc b/init/ueventd.sdm845.rc
+index d189bd381b42..74257c2e340f 100644
+--- a/init/ueventd.sdm845.rc
++++ b/init/ueventd.sdm845.rc
+@@ -5,3 +5,7 @@
+ 
+ firmware_directories /vendor/firmware_mnt/image/ /vendor/bt_firmware/image/ /odm/firmware/
+ modalias_handling enabled
++
++# Rear flash/torch LEDs (PMI8998 flash LED controller)
++/sys/class/leds/white:flash	brightness	0660	system	camera
++/sys/class/leds/yellow:flash	brightness	0660	system	camera
+diff --git a/kconfigs/make-basic-drivers-builtin.config b/kconfigs/make-basic-drivers-builtin.config
+index 91b5cf2967ea..30a4a608c4b6 100644
+--- a/kconfigs/make-basic-drivers-builtin.config
++++ b/kconfigs/make-basic-drivers-builtin.config
+@@ -26,3 +26,22 @@ CONFIG_POWER_SUPPLY=y
+ CONFIG_QCOM_SPMI_RRADC=y
+ CONFIG_CHARGER_QCOM_SMB2=y
+ CONFIG_BATTERY_QCOM_FG=y
++CONFIG_BATTERY_PMI8998_FG=y
++
++# Linux 7.4 Rust Binder (replaces removed C CONFIG_ANDROID_BINDER_IPC)
++# CONFIG_MODVERSIONS is not set
++CONFIG_RUST=y
++CONFIG_ANDROID_BINDER_IPC_RUST=y
++CONFIG_ASHMEM_RUST=y
++
++# USB UDC / QMP Combo PHY (built-in so a600000.usb probes in recovery)
++CONFIG_TYPEC=y
++CONFIG_TYPEC_QCOM_PMIC=y
++CONFIG_PHY_QCOM_QMP_COMBO=y
++
++# Cleanly disable the framebuffer console text wall (DRM/recovery display unaffected)
++# CONFIG_FRAMEBUFFER_CONSOLE is not set
++
++# Android filesystem security / overlayfs
++CONFIG_F2FS_FS_SECURITY=y
++CONFIG_OVERLAY_FS=y
+diff --git a/libraries/libinit/init_sdm845_mainline.cpp b/libraries/libinit/init_sdm845_mainline.cpp
+index 5f82aba9ba2f..f995336814f2 100644
+--- a/libraries/libinit/init_sdm845_mainline.cpp
++++ b/libraries/libinit/init_sdm845_mainline.cpp
+@@ -7,6 +7,10 @@
+ 
+ #include <libinit_mainline_common.h>
+ 
++void vendor_process_bootenv() {
++    vendor_process_bootenv_mainline_common();
++}
++
+ void vendor_load_properties() {
+     vendor_load_properties_mainline_common();
+ }
+diff --git a/lineage.dependencies b/lineage.dependencies
+index fd08a83fa834..fe51488c7066 100644
+--- a/lineage.dependencies
++++ b/lineage.dependencies
+@@ -1,14 +1 @@
+-[
+-  {
+-    "repository": "android_device_mainline_qcom-common",
+-    "target_path": "device/mainline/qcom-common"
+-  },
+-  {
+-    "repository": "android_kernel_mainline_configs",
+-    "target_path": "kernel/mainline/configs"
+-  },
+-  {
+-    "repository": "android_prebuilts_bootmgr",
+-    "target_path": "prebuilts/bootmgr"
+-  }
+-]
++[]
+diff --git a/modprobe/modules.blocklist b/modprobe/modules.blocklist
+index a26542161e96..61b51dac253d 100644
+--- a/modprobe/modules.blocklist
++++ b/modprobe/modules.blocklist
+@@ -1,3 +1,3 @@
+-# Block unnecessary modules
++# Block unnecessary/failing modules
+ blocklist msm_drm
+ blocklist wcn3990
+diff --git a/modprobe/modules.load.normal b/modprobe/modules.load.normal
+index 8b54054e32fa..4547ed7458a2 100644
+--- a/modprobe/modules.load.normal
++++ b/modprobe/modules.load.normal
+@@ -1,6 +1,11 @@
+ # First to load
+ reset-qcom-pdc
+ 
++# Display, GPU & Video clocks (needed for DRM/MSM /dev/dri/card0 and Adreno 630)
++dispcc-sdm845
++gpucc-sdm845
++videocc-sdm845
++
+ # Power and haptics
+ qcom-spmi-haptics
+ 
+@@ -9,17 +14,50 @@ venus-core
+ venus-dec
+ venus-enc
+ 
++# Camera & Flash (rear IMX363 + BU64748 + front S5K3T1 + CAMSS + PMI8998 flash)
++camcc-sdm845
++qcom-camss
++imx363
++bu64748
++s5k3t1
++leds-qcom-flash
++novatek-nvt-ts
++
++# Notification LED
++leds-qcom-lpg
++
+ # Net
+ qrtr-smd
+ ipa
+ ath10k_snoc
+ 
+-# Remote processors
++# Remote processors & FastRPC (SLPI sensors)
+ qcom_q6v5_mss
+ qcom_q6v5_pas
+ qcom_sysmon
+ fastrpc
+ 
++# USB UVC Webcam gadget
++uvc
++usb_f_uvc
++
++# Audio (SDM845 LPASS / Q6DSP / SLIMbus / WCD9340 / TAS2559)
++lpasscc-sdm845
++slim-qcom-ngd-ctrl
++q6afe-clocks
++q6afe
++q6afe-dai
++q6asm
++q6asm-dai
++q6adm
++q6routing
++q6voice-dai
++wcd934x
++gpio-wcd934x
++snd-soc-wcd934x
++snd-soc-tas2559
++snd-soc-sdm845
++
+ # Audio voice modules
+ q6cvp
+ q6cvs
