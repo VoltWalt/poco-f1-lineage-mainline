@@ -4,6 +4,10 @@ Patches on top of LineageOS 24 and mainline Linux 7.4-rc1 for the Xiaomi Poco F1
 (`beryllium_mainline`, Snapdragon 845). They work on the camera, hardware video,
 GPS, sensors, Bluetooth and an experimental AirDrop service.
 
+**Based on the Poco F1 mainline port by [Jiro-SDM845M](https://github.com/Jiro-SDM845M).**
+The device trees and the kernel that these patches change come from there. This is a
+separate project: please do not report problems with these patches to Jiro.
+
 > [!CAUTION]
 > **THIS CAN BREAK YOUR PHONE.** Installing a ROM made from these patches can leave
 > your Poco F1 unable to start (bricked), possibly for good, and can erase all your
@@ -179,7 +183,11 @@ from an empty folder.
 This stands on other people's work:
 
 - [LineageOS](https://github.com/LineageOS) and the Android Open Source Project
-- [Jiro-SDM845M](https://github.com/Jiro-SDM845M): Poco F1 and SDM845 mainline device trees and kernel
+- **[Jiro-SDM845M](https://github.com/Jiro-SDM845M)**, the base of this project:
+  - [Poco F1 device tree](https://github.com/Jiro-SDM845M/android_device_xiaomi_beryllium-mainline)
+  - [common Xiaomi SDM845 device tree](https://github.com/Jiro-SDM845M/android_device_xiaomi_sdm845-mainline)
+  - [mainline Qualcomm common tree](https://github.com/Jiro-SDM845M/android_device_mainline_qcom-common)
+  - [SDM845 kernel](https://github.com/Jiro-SDM845M/android_kernel_xiaomi_sdm845)
 - [me-cafebabe-aosp-mainline](https://github.com/me-cafebabe-aosp-mainline): libssc, libqmi and other mainline parts
 - the sdm845-mainline and Linux kernel developers
 - [owly](https://github.com/t4t5/owly) by T4T5 (MIT), the AWDL and AirDrop program, and the
